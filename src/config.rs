@@ -455,7 +455,21 @@ mod tests {
         assert!(config.validate().unwrap_err().contains("REQUIRE_STAFF_2FA"));
 
         config.require_staff_2fa = true;
+        assert!(config
+            .validate()
+            .unwrap_err()
+            .contains("WEBHOOK_ALLOW_PRIVATE_URLS"));
+
+        config.webhook_allow_private_urls = false;
         assert!(config.validate().is_ok());
+
+        config.delivery_webhook_secret = "too-short".into();
+        assert!(config
+            .validate()
+            .unwrap_err()
+            .contains("DELIVERY_WEBHOOK_SECRET"));
+        config.delivery_webhook_secret = String::new();
+        assert!(config.validate().is_ok(), "empty = delivery reports off");
 
         config.secrets_encryption_key = "not-a-key".into();
         assert!(config.validate().is_err());
