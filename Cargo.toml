@@ -6,6 +6,8 @@
 name = "sms-email-platform"
 version = "0.1.0"
 edition = "2021"
+# Async closures (used in the tests) need Rust 1.85 or newer.
+rust-version = "1.85"
 
 [dependencies]
 # Web framework: turns HTTP requests into calls to our Rust functions.
@@ -38,7 +40,11 @@ base64 = "0.22"
 aes-gcm = "0.10"
 # Amazon SES (official AWS SDK). Credentials come from the environment or an IAM role.
 aws-config = { version = "1", features = ["behavior-version-latest"] }
-aws-sdk-sesv2 = "1"
+# default-features = false drops the SDK's LEGACY HTTP client (hyper 0.14 +
+# rustls 0.21), which `cargo audit` flags for seven vulnerabilities. The
+# current client (hyper 1 + rustls 0.23, "default-https-client") does the same
+# job. Also dropped: "sigv4a", a signing method SES doesn't use.
+aws-sdk-sesv2 = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"] }
 hex = "0.4"
 # Logging.
 tracing = "0.1"

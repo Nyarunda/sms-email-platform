@@ -422,4 +422,3 @@ offers a duplicate-prevention key, so this window can be shrunk but not removed.
 | Graceful shutdown | Finishing current work before stopping |
 | Migration | A versioned SQL file that changes the database structure |
 | Segment | One SMS "piece"; long messages are several segments |
-# sms-email-platform

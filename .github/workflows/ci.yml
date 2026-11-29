@@ -83,6 +83,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # The two advisories ignored in .cargo/audit.toml are for crates that sit
+      # in Cargo.lock but are never compiled. This step PROVES that on every
+      # push: if any of them (or the legacy AWS HTTP stack) ever becomes part
+      # of the real build, CI fails and the ignore must be revisited.
+      - name: Ignored or legacy crates are not compiled
+        run: |
+          if cargo tree --locked -e normal,build,dev --target all --prefix none \
+               | grep -E '^((rsa|libsqlite3-sys|sqlx-mysql|sqlx-sqlite) |hyper v0\.14\.|rustls v0\.21\.|h2 v0\.3\.)'; then
+            echo "A crate listed above is compiled into the app. Review .cargo/audit.toml." >&2
+            exit 1
+          fi
       - run: cargo install cargo-audit --locked
       - run: cargo audit
 
