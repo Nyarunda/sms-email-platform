@@ -24,6 +24,7 @@ pub mod routes;
 pub mod secrets;
 pub mod security;
 pub mod sms_segments;
+pub mod timestamp;
 pub mod totp;
 pub mod validation;
 pub mod worker;

@@ -2,10 +2,10 @@
 //! permissions it carries — following the "least privilege" principle:
 //! a website that only sends receipts gets a key that can only `email:send`.
 
+use crate::timestamp::Timestamp;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -22,8 +22,8 @@ pub struct ApiKeyView {
     name: String,
     key_prefix: String,
     scopes: Vec<String>,
-    created_at: DateTime<Utc>,
-    revoked_at: Option<DateTime<Utc>>,
+    created_at: Timestamp,
+    revoked_at: Option<Timestamp>,
 }
 
 pub async fn list_keys(

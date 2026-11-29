@@ -5,10 +5,10 @@
 //! `Staff<staff_perm::RecordTopUps>`. Handlers that take a client id also call
 //! `ensure_client_access`, which limits account managers to their own companies.
 
+use crate::timestamp::Timestamp;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -145,7 +145,7 @@ pub struct ClientSummary {
     is_active: bool,
     sms_credits: i64,
     email_credits: i64,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 }
 
 const CLIENT_COLUMNS: &str =

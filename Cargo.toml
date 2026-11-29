@@ -15,14 +15,15 @@ axum = "0.8"
 # Async runtime: lets one program handle thousands of requests at the same time.
 tokio = { version = "1", features = ["full"] }
 # Database library for PostgreSQL. "migrate" runs our SQL files on startup.
-sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "migrate"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "time", "migrate"] }
 # Converts Rust structs <-> JSON.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Unique IDs (like 550e8400-e29b-41d4-a716-446655440000).
 uuid = { version = "1", features = ["v4", "serde"] }
-# Dates and times.
-chrono = { version = "0.4", features = ["serde"] }
+# Dates and times. (Replaced chrono, which is unmaintained: RUSTSEC-2026-0543.)
+# Our own Timestamp type (src/timestamp.rs) keeps API timestamps in RFC 3339.
+time = { version = "0.3", features = ["formatting"] }
 # HTTP client: used to call the real SMS / email provider APIs.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 # Helpers for running many async tasks at once (bulk sending).

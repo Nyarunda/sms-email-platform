@@ -19,11 +19,11 @@
 
 use std::time::Duration;
 
+use crate::timestamp::Timestamp;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::watch;
@@ -248,8 +248,8 @@ pub struct PaymentView {
     status: String,
     result_desc: Option<String>,
     receipt_number: Option<String>,
-    created_at: DateTime<Utc>,
-    completed_at: Option<DateTime<Utc>>,
+    created_at: Timestamp,
+    completed_at: Option<Timestamp>,
 }
 
 const PAYMENT_COLUMNS: &str =
@@ -795,11 +795,11 @@ pub struct ReviewView {
     checkout_request_id: Option<String>,
     result_code: Option<String>,
     result_desc: Option<String>,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     review_proposed_by: Option<Uuid>,
     review_proposed_receipt: Option<String>,
     review_proposed_note: Option<String>,
-    review_proposed_at: Option<DateTime<Utc>>,
+    review_proposed_at: Option<Timestamp>,
 }
 
 pub(crate) async fn list_payments_for_review(
