@@ -5,9 +5,9 @@
 //!   1. Check the input (valid numbers? message not empty?)          — validation.rs
 //!   2. Work out the cost (segments x recipients)                     — sms_segments.rs
 //!   3. In ONE database transaction:
-//!        a. create a batch row
-//!        b. take the credits (fails if not enough)                   — credits.rs
-//!        c. add one 'queued' message row per recipient
+//!      a. create a batch row
+//!      b. take the credits (fails if not enough)                     — credits.rs
+//!      c. add one 'queued' message row per recipient
 //!   4. Reply "202 Accepted" with the batch ID — right away.
 //!   5. Later, the background worker sends the messages               — worker.rs
 //!

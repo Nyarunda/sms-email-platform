@@ -8,9 +8,9 @@
 //!   1. The API saves every message to the `messages` table as 'queued' and
 //!      replies right away ("202 Accepted").
 //!   2. Workers loop forever. Each round they:
-//!        a. CLAIM a group of queued messages (one SQL statement)
-//!        b. SEND them, many at the same time
-//!        c. SAVE results in small groups as soon as they're ready
+//!      a. CLAIM a group of queued messages (one SQL statement)
+//!      b. SEND them, many at the same time
+//!      c. SAVE results in small groups as soon as they're ready
 //!
 //! PERFORMANCE: steps (a) and (c) touch many messages per database call.
 //! Database round-trips are usually the bottleneck, so this is what lets one
@@ -30,6 +30,7 @@
 //!       - "mark_unknown" (AT-MOST-ONCE): never resend; mark it 'unknown'
 //!         (credits kept, since it may have been delivered). For messages
 //!         where a duplicate is worse than a gap, like payment reminders.
+//!
 //!     Saving results in small groups keeps that window small either way.
 //!     (Africa's Talking has no idempotency key we could pass to make a
 //!     resend harmless, so this choice can't be avoided entirely.)

@@ -98,14 +98,18 @@ pub enum MpesaGateway {
         verify_result: StkStatus,
         push_uncertain: bool,
     },
-    Daraja(DarajaClient),
+    // Boxed: the real client is much bigger than the other variants, and
+    // boxing keeps every MpesaGateway value small.
+    Daraja(Box<DarajaClient>),
 }
 
 impl MpesaGateway {
     pub fn from_config(config: &Config) -> Self {
         match config.mpesa_mode.as_str() {
             "simulated" => MpesaGateway::simulated(StkStatus::Succeeded),
-            "sandbox" | "production" => MpesaGateway::Daraja(DarajaClient::from_config(config)),
+            "sandbox" | "production" => {
+                MpesaGateway::Daraja(Box::new(DarajaClient::from_config(config)))
+            }
             _ => MpesaGateway::Disabled,
         }
     }
@@ -440,10 +444,9 @@ pub fn normalize_kenyan_phone(raw: &str) -> Option<String> {
     let digits = digits.strip_prefix('+').unwrap_or(&digits);
     let local = if let Some(rest) = digits.strip_prefix("254") {
         rest.to_string()
-    } else if let Some(rest) = digits.strip_prefix('0') {
-        rest.to_string()
     } else {
-        return None;
+        // `?` returns None (not a Kenyan number) if there's no leading 0 either.
+        digits.strip_prefix('0')?.to_string()
     };
     let valid = local.len() == 9
         && (local.starts_with('7') || local.starts_with('1'))

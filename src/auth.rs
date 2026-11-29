@@ -170,6 +170,9 @@ impl ClientPrincipal {
     }
 }
 
+/// One API-key row: key id, scopes, company id, name, sender id, active.
+type ApiKeyRow = (Uuid, Vec<String>, Uuid, String, Option<String>, bool);
+
 /// Finds who owns a company-side token. `None` = nobody (wrong/expired/revoked).
 async fn lookup_client_principal(
     db: &PgPool,
@@ -177,7 +180,7 @@ async fn lookup_client_principal(
     token_hash: &str,
 ) -> Result<Option<ClientPrincipal>, AppError> {
     if token.starts_with("sk_") {
-        let row: Option<(Uuid, Vec<String>, Uuid, String, Option<String>, bool)> = sqlx::query_as(
+        let row: Option<ApiKeyRow> = sqlx::query_as(
             "SELECT k.id, k.scopes, c.id, c.name, c.sender_id, c.is_active
              FROM api_keys k JOIN clients c ON c.id = k.client_id
              WHERE k.key_hash = $1 AND k.revoked_at IS NULL",

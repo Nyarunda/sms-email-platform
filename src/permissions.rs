@@ -27,9 +27,10 @@
 //!    whether it's allowed. Nothing is ever granted by accident.
 //!
 //! 3. Permissions in function signatures. A handler is written like:
-//!        async fn send_sms(member: Member<perm::SmsSend>, ...)
+//!    `async fn send_sms(member: Member<perm::SmsSend>, ...)`
 //!    The check runs before the handler, and reviewers can see each endpoint's
 //!    required permission just by reading its signature.
+//!
 //! ============================================================================
 
 use serde::{Deserialize, Serialize};

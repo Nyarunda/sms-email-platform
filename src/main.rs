@@ -6,10 +6,11 @@
 //!   2. Connect to PostgreSQL and create tables if needed
 //!   3. Start the background workers (senders, balance alerts, maintenance)
 //!   4. Start TWO web servers:
-//!        - the PUBLIC API for clients        (BIND_ADDRESS, e.g. 0.0.0.0:8080)
-//!        - the ADMIN API for us, kept private (ADMIN_BIND_ADDRESS, 127.0.0.1:8081)
+//!      - the PUBLIC API for clients        (BIND_ADDRESS, e.g. 0.0.0.0:8080)
+//!      - the ADMIN API for us, kept private (ADMIN_BIND_ADDRESS, 127.0.0.1:8081)
 //!   5. When asked to stop (Ctrl+C or a deploy), finish current work
 //!   6. Exit cleanly
+//!
 //! ============================================================================
 
 use std::net::SocketAddr;
