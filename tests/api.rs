@@ -4793,34 +4793,20 @@ async fn scheduled_sends_run_repeat_and_can_be_managed(pool: PgPool) {
     assert_eq!(app.balance(&company.id, Channel::Sms).await, 9);
 
     // Pause, resume, cancel.
-    let act =
-        |path: String, method: &'static str| app.public(method, &path, Some(&company.key), None);
-    assert_eq!(
-        act(format!("/v1/schedules/{id}/pause"), "POST")
-            .await
-            .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        act(format!("/v1/schedules/{id}/pause"), "POST")
-            .await
-            .status,
-        StatusCode::CONFLICT
-    );
-    assert_eq!(
-        act(format!("/v1/schedules/{id}/resume"), "POST")
-            .await
-            .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        act(format!("/v1/schedules/{id}"), "DELETE").await.status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        act(format!("/v1/schedules/{id}"), "DELETE").await.status,
-        StatusCode::CONFLICT
-    );
+    let pause = format!("/v1/schedules/{id}/pause");
+    let resume = format!("/v1/schedules/{id}/resume");
+    let one = format!("/v1/schedules/{id}");
+    let act = |path: &str, method: &'static str| {
+        let path = path.to_string();
+        let key = company.key.clone();
+        let app = &app;
+        async move { app.public(method, &path, Some(&key), None).await }
+    };
+    assert_eq!(act(&pause, "POST").await.status, StatusCode::OK);
+    assert_eq!(act(&pause, "POST").await.status, StatusCode::CONFLICT);
+    assert_eq!(act(&resume, "POST").await.status, StatusCode::OK);
+    assert_eq!(act(&one, "DELETE").await.status, StatusCode::OK);
+    assert_eq!(act(&one, "DELETE").await.status, StatusCode::CONFLICT);
     let r = app
         .public("GET", "/v1/schedules", Some(&company.key), None)
         .await;
