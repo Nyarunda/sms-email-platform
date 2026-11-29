@@ -8,7 +8,7 @@
 //!    messages, or create messages without taking credits.
 //!
 //! 2. We check-and-subtract in ONE SQL statement:
-//!        UPDATE ... SET credits = credits - 10 WHERE credits >= 10
+//!    `UPDATE ... SET credits = credits - 10 WHERE credits >= 10`
 //!    If two requests arrive at the same moment, the database handles them one
 //!    at a time, so a client with 10 credits can never send 20 messages.
 //!    (The wrong way: read the balance in Rust, compare, then write it back.

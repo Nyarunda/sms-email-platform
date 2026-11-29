@@ -1,10 +1,10 @@
 //! Company users: login, "who am I", password changes, and managing the
 //! company's own team (needs the `users:manage` permission).
 
+use crate::timestamp::Timestamp;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -173,7 +173,7 @@ pub struct UserView {
     name: String,
     role: String,
     is_active: bool,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 }
 
 pub async fn list_users_of(db: &PgPool, client_id: Uuid) -> Result<Vec<UserView>, AppError> {

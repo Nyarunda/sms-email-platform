@@ -27,10 +27,10 @@
 use std::marker::PhantomData;
 use std::ops::Deref;
 
+use crate::timestamp::Timestamp;
 use axum::extract::FromRequestParts;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
-use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -170,6 +170,9 @@ impl ClientPrincipal {
     }
 }
 
+/// One API-key row: key id, scopes, company id, name, sender id, active.
+type ApiKeyRow = (Uuid, Vec<String>, Uuid, String, Option<String>, bool);
+
 /// Finds who owns a company-side token. `None` = nobody (wrong/expired/revoked).
 async fn lookup_client_principal(
     db: &PgPool,
@@ -177,7 +180,7 @@ async fn lookup_client_principal(
     token_hash: &str,
 ) -> Result<Option<ClientPrincipal>, AppError> {
     if token.starts_with("sk_") {
-        let row: Option<(Uuid, Vec<String>, Uuid, String, Option<String>, bool)> = sqlx::query_as(
+        let row: Option<ApiKeyRow> = sqlx::query_as(
             "SELECT k.id, k.scopes, c.id, c.name, c.sender_id, c.is_active
              FROM api_keys k JOIN clients c ON c.id = k.client_id
              WHERE k.key_hash = $1 AND k.revoked_at IS NULL",
@@ -366,9 +369,9 @@ impl<P: ClientPermissionMarker> FromRequestParts<AppState> for Member<P> {
 pub async fn create_user_session(
     db: &PgPool,
     user_id: Uuid,
-) -> Result<(String, DateTime<Utc>), AppError> {
+) -> Result<(String, Timestamp), AppError> {
     let token = generate_token(USER_SESSION_PREFIX);
-    let expires_at: DateTime<Utc> = sqlx::query_scalar(
+    let expires_at: Timestamp = sqlx::query_scalar(
         "INSERT INTO user_sessions (token_hash, user_id, expires_at)
          VALUES ($1, $2, now() + make_interval(hours => $3)) RETURNING expires_at",
     )
@@ -541,9 +544,9 @@ impl<P: StaffPermissionMarker> FromRequestParts<AppState> for Staff<P> {
 pub async fn create_staff_session(
     db: &PgPool,
     staff_id: Uuid,
-) -> Result<(String, DateTime<Utc>), AppError> {
+) -> Result<(String, Timestamp), AppError> {
     let token = generate_token(STAFF_SESSION_PREFIX);
-    let expires_at: DateTime<Utc> = sqlx::query_scalar(
+    let expires_at: Timestamp = sqlx::query_scalar(
         "INSERT INTO staff_sessions (token_hash, staff_id, expires_at)
          VALUES ($1, $2, now() + make_interval(hours => $3)) RETURNING expires_at",
     )

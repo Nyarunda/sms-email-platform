@@ -5,9 +5,9 @@
 //!   1. Check the input (valid numbers? message not empty?)          — validation.rs
 //!   2. Work out the cost (segments x recipients)                     — sms_segments.rs
 //!   3. In ONE database transaction:
-//!        a. create a batch row
-//!        b. take the credits (fails if not enough)                   — credits.rs
-//!        c. add one 'queued' message row per recipient
+//!      a. create a batch row
+//!      b. take the credits (fails if not enough)                     — credits.rs
+//!      c. add one 'queued' message row per recipient
 //!   4. Reply "202 Accepted" with the batch ID — right away.
 //!   5. Later, the background worker sends the messages               — worker.rs
 //!
@@ -292,7 +292,7 @@ async fn create_batch(
     //    second batch from the SAME company starts after those 10 minutes.
     //    One UPDATE both reads and moves the cursor, so two batches from one
     //    company can never be booked into the same slot.
-    let (start, rate): (chrono::DateTime<chrono::Utc>, f64) = sqlx::query_as(
+    let (start, rate): (crate::timestamp::Timestamp, f64) = sqlx::query_as(
         "UPDATE clients
          SET queue_cursor = GREATEST(queue_cursor, now())
                             + make_interval(secs => $2::float8 / COALESCE(send_rate_per_second, $3))
@@ -370,7 +370,7 @@ pub async fn batch_status(
 ) -> Result<Json<Value>, AppError> {
     // `AND client_id = $2` is essential: a client must never see another
     // client's batches, even if they guess the ID.
-    let batch: Option<(String, i32, i64, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+    let batch: Option<(String, i32, i64, crate::timestamp::Timestamp)> = sqlx::query_as(
         "SELECT channel, total_messages, credits_charged, created_at
          FROM batches WHERE id = $1 AND client_id = $2",
     )

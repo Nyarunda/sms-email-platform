@@ -1,11 +1,11 @@
 //! Platform staff: login, managing staff accounts, assigning account managers,
 //! and reading the audit log. All on the PRIVATE admin port.
 
+use crate::timestamp::Timestamp;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -480,7 +480,7 @@ pub struct StaffView {
     name: String,
     role: String,
     is_active: bool,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 }
 
 pub async fn list_staff(
@@ -672,7 +672,7 @@ pub struct AuditEntry {
     client_id: Option<Uuid>,
     action: String,
     details: Value,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 }
 
 pub(crate) async fn audit_log(

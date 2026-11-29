@@ -1,0 +1,21 @@
+# Settings for `cargo audit` (RustSec dependency vulnerability scanner).
+#
+# Every ignore below MUST say why it is safe, and CI must PROVE it (see the
+# "Ignored or legacy crates are not compiled" step in .github/workflows/ci.yml).
+# Never add an ignore just to make the audit pass.
+
+[advisories]
+ignore = [
+    # rsa: "Marvin Attack" timing side-channel (no fixed version exists).
+    # Pulled in only by sqlx-mysql, SQLx's MySQL driver. We use PostgreSQL
+    # only; the MySQL driver is listed in Cargo.lock because of a Cargo bug
+    # with optional "weak" dependencies (rust-lang/cargo#10801), but it is
+    # never compiled. Verified by `cargo tree -i rsa` printing nothing.
+    "RUSTSEC-2023-0071",
+
+    # libsqlite3-sys: vulnerable bundled SQLite (fixed in 0.39.0).
+    # Pulled in only by sqlx-sqlite, SQLx's SQLite driver. Same reason as
+    # above: in Cargo.lock, never compiled. Remove this line when SQLx
+    # upgrades its SQLite dependency.
+    "RUSTSEC-2026-0459",
+]

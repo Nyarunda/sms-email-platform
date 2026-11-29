@@ -6,6 +6,8 @@
 name = "sms-email-platform"
 version = "0.1.0"
 edition = "2021"
+# Async closures (used in the tests) need Rust 1.85 or newer.
+rust-version = "1.85"
 
 [dependencies]
 # Web framework: turns HTTP requests into calls to our Rust functions.
@@ -13,14 +15,15 @@ axum = "0.8"
 # Async runtime: lets one program handle thousands of requests at the same time.
 tokio = { version = "1", features = ["full"] }
 # Database library for PostgreSQL. "migrate" runs our SQL files on startup.
-sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "migrate"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "time", "migrate"] }
 # Converts Rust structs <-> JSON.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Unique IDs (like 550e8400-e29b-41d4-a716-446655440000).
 uuid = { version = "1", features = ["v4", "serde"] }
-# Dates and times.
-chrono = { version = "0.4", features = ["serde"] }
+# Dates and times. (Replaced chrono, which is unmaintained: RUSTSEC-2026-0543.)
+# Our own Timestamp type (src/timestamp.rs) keeps API timestamps in RFC 3339.
+time = { version = "0.3", features = ["formatting"] }
 # HTTP client: used to call the real SMS / email provider APIs.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 # Helpers for running many async tasks at once (bulk sending).
@@ -38,7 +41,11 @@ base64 = "0.22"
 aes-gcm = "0.10"
 # Amazon SES (official AWS SDK). Credentials come from the environment or an IAM role.
 aws-config = { version = "1", features = ["behavior-version-latest"] }
-aws-sdk-sesv2 = "1"
+# default-features = false drops the SDK's LEGACY HTTP client (hyper 0.14 +
+# rustls 0.21), which `cargo audit` flags for seven vulnerabilities. The
+# current client (hyper 1 + rustls 0.23, "default-https-client") does the same
+# job. Also dropped: "sigv4a", a signing method SES doesn't use.
+aws-sdk-sesv2 = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"] }
 hex = "0.4"
 # Logging.
 tracing = "0.1"

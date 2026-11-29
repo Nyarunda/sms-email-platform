@@ -7,10 +7,12 @@
 //!
 //! Run them:
 //!   docker compose up -d
-//!   export DATABASE_URL=postgres://platform:platform@localhost:5432/platform
+//!   export DATABASE_URL=postgres://platform:platform@localhost:15432/platform
 //!   cargo test
 //!
 //! Sections:
+//!
+//! ```text
 //!    1. Health & protection layers       8. Account endpoints
 //!    2. Staff login & sessions           9. Sending SMS
 //!    3. Staff roles & management        10. Sending email
@@ -18,6 +20,8 @@
 //!    5. Company management by staff     12. Background worker
 //!    6. Company users & roles           13. Low-balance alerts
 //!    7. API keys & scopes               14. Money safety under concurrency
+//! ```
+//!
 //! ============================================================================
 
 use axum::body::Body;

@@ -23,7 +23,6 @@ use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use chrono::{FixedOffset, Utc};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
@@ -99,14 +98,18 @@ pub enum MpesaGateway {
         verify_result: StkStatus,
         push_uncertain: bool,
     },
-    Daraja(DarajaClient),
+    // Boxed: the real client is much bigger than the other variants, and
+    // boxing keeps every MpesaGateway value small.
+    Daraja(Box<DarajaClient>),
 }
 
 impl MpesaGateway {
     pub fn from_config(config: &Config) -> Self {
         match config.mpesa_mode.as_str() {
             "simulated" => MpesaGateway::simulated(StkStatus::Succeeded),
-            "sandbox" | "production" => MpesaGateway::Daraja(DarajaClient::from_config(config)),
+            "sandbox" | "production" => {
+                MpesaGateway::Daraja(Box::new(DarajaClient::from_config(config)))
+            }
             _ => MpesaGateway::Disabled,
         }
     }
@@ -408,11 +411,22 @@ pub fn parse_callback(body: &Value) -> Option<StkCallback> {
 
 /// Daraja wants the time in Kenya (UTC+3) as YYYYMMDDHHmmss.
 fn nairobi_timestamp() -> String {
-    let nairobi = FixedOffset::east_opt(3 * 3600).expect("valid offset");
-    Utc::now()
-        .with_timezone(&nairobi)
-        .format("%Y%m%d%H%M%S")
-        .to_string()
+    // Kenya has no daylight saving, so UTC+3 all year round.
+    let nairobi = time::UtcOffset::from_hms(3, 0, 0).expect("valid offset");
+    format_daraja_timestamp(time::OffsetDateTime::now_utc().to_offset(nairobi))
+}
+
+/// YYYYMMDDHHmmss, e.g. 20261129211900. Split out so it can be tested.
+fn format_daraja_timestamp(t: time::OffsetDateTime) -> String {
+    format!(
+        "{:04}{:02}{:02}{:02}{:02}{:02}",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second()
+    )
 }
 
 /// Password = base64(shortcode + passkey + timestamp), as Daraja specifies.
@@ -430,10 +444,9 @@ pub fn normalize_kenyan_phone(raw: &str) -> Option<String> {
     let digits = digits.strip_prefix('+').unwrap_or(&digits);
     let local = if let Some(rest) = digits.strip_prefix("254") {
         rest.to_string()
-    } else if let Some(rest) = digits.strip_prefix('0') {
-        rest.to_string()
     } else {
-        return None;
+        // `?` returns None (not a Kenyan number) if there's no leading 0 either.
+        digits.strip_prefix('0')?.to_string()
     };
     let valid = local.len() == 9
         && (local.starts_with('7') || local.starts_with('1'))
@@ -492,6 +505,10 @@ mod tests {
             BASE64.encode("174379key20260101120000")
         );
         assert_eq!(nairobi_timestamp().len(), 14);
+        // 2026-11-29 18:19:00 UTC is 21:19:00 in Nairobi.
+        let utc = time::OffsetDateTime::from_unix_timestamp(1_795_976_340).unwrap();
+        let nairobi = utc.to_offset(time::UtcOffset::from_hms(3, 0, 0).unwrap());
+        assert_eq!(format_daraja_timestamp(nairobi), "20261129211900");
     }
 
     #[test]

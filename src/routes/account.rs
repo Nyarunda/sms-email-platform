@@ -1,8 +1,8 @@
 //! Account management for clients (authenticated with their API key).
 
+use crate::timestamp::Timestamp;
 use axum::extract::{Query, State};
 use axum::Json;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -28,7 +28,7 @@ pub struct AccountView {
     sms_critical_at: i64,
     email_warning_at: i64,
     email_critical_at: i64,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 }
 
 pub async fn get_account(
@@ -124,7 +124,7 @@ pub struct TransactionView {
     balance_after: i64,
     reference: Option<String>,
     amount_paid_cents: Option<i64>,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 }
 
 pub async fn list_transactions(
@@ -149,7 +149,7 @@ pub struct NotificationView {
     id: i64,
     kind: String,
     message: String,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 }
 
 pub async fn list_notifications(
