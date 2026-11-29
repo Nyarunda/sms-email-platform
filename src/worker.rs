@@ -55,6 +55,7 @@ use crate::error::AppError;
 use crate::models::Channel;
 use crate::providers::FailureKind;
 use crate::security::mask_recipient;
+use crate::webhooks;
 use crate::AppState;
 
 /// Give up after this many tries, then refund the credits.
@@ -260,7 +261,10 @@ const CLAIM_RESEND: &str = "WITH picked AS (
          lease_token = $4
      FROM picked, batches b
      WHERE m.id = picked.id AND b.id = m.batch_id
-     RETURNING m.id, m.recipient, m.attempts, b.sender_id, b.subject, b.body, b.body_html";
+     RETURNING m.id, m.recipient, m.attempts, b.sender_id,
+               COALESCE(m.subject_override, b.subject) AS subject,
+               COALESCE(m.body_override, b.body) AS body,
+               COALESCE(m.body_html_override, b.body_html) AS body_html";
 
 const CLAIM_QUEUED_ONLY: &str = "WITH picked AS (
          SELECT id FROM messages
@@ -278,7 +282,10 @@ const CLAIM_QUEUED_ONLY: &str = "WITH picked AS (
          lease_token = $4
      FROM picked, batches b
      WHERE m.id = picked.id AND b.id = m.batch_id
-     RETURNING m.id, m.recipient, m.attempts, b.sender_id, b.subject, b.body, b.body_html";
+     RETURNING m.id, m.recipient, m.attempts, b.sender_id,
+               COALESCE(m.subject_override, b.subject) AS subject,
+               COALESCE(m.body_override, b.body) AS body,
+               COALESCE(m.body_html_override, b.body_html) AS body_html";
 
 /// Takes the next group of due messages and marks them 'sending'.
 async fn claim_jobs(
@@ -451,17 +458,24 @@ async fn save_results(
     // safe to repeat, and stops a stale worker overwriting a newer one.
 
     if !sent_ids.is_empty() {
-        sqlx::query(
+        // RETURNING tells us which messages THIS claim really updated, so a
+        // stale worker never fires a "sent" webhook for someone else's work.
+        // Update and webhook queueing share one transaction.
+        let mut tx = state.db.begin().await?;
+        let updated: Vec<i64> = sqlx::query_scalar(
             "UPDATE messages m
              SET status = 'sent', sent_at = now(), provider_message_id = u.provider_id, last_error = NULL
              FROM UNNEST($1::bigint[], $2::text[]) AS u(id, provider_id)
-             WHERE m.id = u.id AND m.status = 'sending' AND m.lease_token = $3",
+             WHERE m.id = u.id AND m.status = 'sending' AND m.lease_token = $3
+             RETURNING m.id",
         )
         .bind(&sent_ids)
         .bind(&sent_provider_ids)
         .bind(lease)
-        .execute(&state.db)
+        .fetch_all(&mut *tx)
         .await?;
+        webhooks::enqueue_message_events(&mut *tx, &updated, "message.sent").await?;
+        tx.commit().await?;
     }
 
     if !retry_ids.is_empty() {
@@ -513,24 +527,26 @@ async fn refund_failures(
     let mut tx = state.db.begin().await?;
 
     // RETURNING tells us exactly which messages WE changed (and their cost).
-    let failed: Vec<(Uuid, Uuid, i64)> = sqlx::query_as(
+    let failed: Vec<(i64, Uuid, Uuid, i64)> = sqlx::query_as(
         "UPDATE messages m
          SET status = 'failed', last_error = u.error
          FROM UNNEST($1::bigint[], $2::text[]) AS u(id, error)
          WHERE m.id = u.id AND m.status = 'sending' AND m.lease_token = $3
-         RETURNING m.client_id, m.batch_id, m.credits",
+         RETURNING m.id, m.client_id, m.batch_id, m.credits",
     )
     .bind(ids)
     .bind(errors)
     .bind(lease)
     .fetch_all(&mut *tx)
     .await?;
+    let failed_ids: Vec<i64> = failed.iter().map(|f| f.0).collect();
+    webhooks::enqueue_message_events(&mut *tx, &failed_ids, "message.failed").await?;
 
     // Add up refunds per (client, batch) so each client's balance is updated once.
     // A BTreeMap keeps keys SORTED. Locking balance rows in the same order in
     // every worker prevents "deadlocks" (two workers each waiting for the other).
     let mut totals: BTreeMap<(Uuid, Uuid), i64> = BTreeMap::new();
-    for (client_id, batch_id, credits) in failed {
+    for (_, client_id, batch_id, credits) in failed {
         *totals.entry((client_id, batch_id)).or_insert(0) += credits;
     }
     for ((client_id, batch_id), amount) in totals {

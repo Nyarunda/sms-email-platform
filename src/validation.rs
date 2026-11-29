@@ -53,7 +53,8 @@ pub fn normalize_email(raw: &str) -> Option<String> {
 
 /// Removes duplicates but keeps the original order.
 /// Stops a client being charged twice for the same recipient by accident.
-pub fn dedupe(items: Vec<String>) -> Vec<String> {
+/// Works for any type that can be compared and copied (texts, ids...).
+pub fn dedupe<T: Eq + std::hash::Hash + Clone>(items: Vec<T>) -> Vec<T> {
     let mut seen = HashSet::new();
     items
         .into_iter()

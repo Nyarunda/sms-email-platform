@@ -43,13 +43,16 @@ use sms_email_platform::{alerts, routes, worker, AppState};
 
 const OWNER_EMAIL: &str = "owner@platform.test";
 const OWNER_PASSWORD: &str = "owner-passphrase-123";
-const ALL_KEY_SCOPES: [&str; 6] = [
+const ALL_KEY_SCOPES: [&str; 9] = [
     "account:read",
     "transactions:read",
     "notifications:read",
     "sms:send",
     "email:send",
     "batches:read",
+    "stats:read",
+    "contacts:manage",
+    "templates:manage",
 ];
 
 // ---------------------------------------------------------------------------
@@ -1113,7 +1116,7 @@ async fn me_shows_role_and_permissions(pool: PgPool) {
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.body["actor"]["type"], "user");
     assert_eq!(r.body["actor"]["role"], "owner");
-    assert_eq!(r.body["permissions"].as_array().unwrap().len(), 10);
+    assert_eq!(r.body["permissions"].as_array().unwrap().len(), 14);
 
     let r = app.public("GET", "/v1/me", Some(&company.key), None).await;
     assert_eq!(r.body["actor"]["type"], "api_key");
@@ -3839,4 +3842,1448 @@ async fn provider_rate_limit_spaces_out_sends(pool: PgPool) {
         took >= std::time::Duration::from_millis(400),
         "took {took:?}"
     );
+}
+
+// ===========================================================================
+// 22. Growth features: stats, actions, contacts, templates, personalised
+//     and scheduled sends, delivery reports, suppressions, webhooks
+// ===========================================================================
+
+/// A raw request with any content type (delivery reports aren't JSON).
+fn raw_request(uri: &str, content_type: &str, body: String) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", content_type)
+        .body(Body::from(body))
+        .unwrap()
+}
+
+const DELIVERY_SECRET: &str = "test-delivery-secret-0123456789abcdef";
+const SES_TOPIC: &str = "arn:aws:sns:eu-west-1:123456789012:ses-events";
+
+/// An SNS envelope carrying one SES event.
+fn sns_notification(event: Value) -> String {
+    json!({
+        "Type": "Notification",
+        "MessageId": Uuid::new_v4().to_string(),
+        "TopicArn": SES_TOPIC,
+        "Message": event.to_string(),
+    })
+    .to_string()
+}
+
+async fn provider_id_of(app: &TestApp, recipient: &str) -> String {
+    sqlx::query_scalar("SELECT provider_message_id FROM messages WHERE recipient = $1")
+        .bind(recipient)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test]
+async fn stats_summary_daily_and_platform_overview(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 100).await;
+    app.send_sms(&company.key, &["+447700900001", "+447700900002"], "hi")
+        .await;
+    worker::run_once(&app.state, Channel::Sms).await.unwrap();
+
+    let r = app
+        .public("GET", "/v1/stats/summary?days=7", Some(&company.key), None)
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let sms = &r.body["channels"]["sms"];
+    assert_eq!(sms["messages"], 2);
+    assert_eq!(sms["sent"], 2);
+    assert_eq!(sms["credits_spent"], 2);
+    assert_eq!(sms["credits_bought"], 100);
+    assert_eq!(sms["balance"], 98);
+    assert_eq!(sms["success_rate_percent"], 100.0);
+    assert_eq!(r.body["channels"]["email"]["messages"], 0);
+
+    let r = app
+        .public(
+            "GET",
+            "/v1/stats/daily?channel=sms",
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["time_zone"], "Africa/Nairobi");
+    assert_eq!(r.body["series"][0]["sent"], 2);
+    for bad in [
+        "/v1/stats/daily?tz=Mars/Base",
+        "/v1/stats/summary?days=0",
+        "/v1/stats/summary?days=400",
+    ] {
+        assert_eq!(
+            app.public("GET", bad, Some(&company.owner), None)
+                .await
+                .status,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    // Another company sees only its own numbers.
+    let other = app.create_company("Other").await;
+    let r = app
+        .public("GET", "/v1/stats/summary", Some(&other.owner), None)
+        .await;
+    assert_eq!(r.body["channels"]["sms"]["messages"], 0);
+
+    // Staff overview: owners yes, account managers no.
+    let r = app.as_owner("GET", "/admin/stats/overview", None).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["companies"]["total"], 2);
+    assert_eq!(r.body["messages"]["sms"]["sent"]["last_24h"], 2);
+    assert_eq!(r.body["top_companies_7d"][0]["name"], "Acme");
+    let (_, manager) = app.create_staff("account_manager").await;
+    assert_eq!(
+        app.admin("GET", "/admin/stats/overview", Some(&manager), None)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[sqlx::test]
+async fn message_search_and_csv_export(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 100).await;
+    let r = app
+        .send_sms(&company.key, &["+447700900001", "+447700900002"], "hi")
+        .await;
+    let batch_id = r.body["batch_id"].as_str().unwrap().to_string();
+    worker::run_once(&app.state, Channel::Sms).await.unwrap();
+
+    let r = app
+        .public(
+            "GET",
+            &format!("/v1/messages?batch_id={batch_id}&status=sent"),
+            Some(&company.key),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["messages"].as_array().unwrap().len(), 2);
+    // People type numbers with spaces; the search normalises them.
+    let r = app
+        .public(
+            "GET",
+            "/v1/messages?recipient=%2B44%207700%20900001",
+            Some(&company.key),
+            None,
+        )
+        .await;
+    assert_eq!(r.body["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        app.public("GET", "/v1/messages?status=weird", Some(&company.key), None)
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    // Paging.
+    let r = app
+        .public("GET", "/v1/messages?limit=1", Some(&company.key), None)
+        .await;
+    let next = r.body["next_before_id"].as_i64().unwrap();
+    let r = app
+        .public(
+            "GET",
+            &format!("/v1/messages?limit=1&before_id={next}"),
+            Some(&company.key),
+            None,
+        )
+        .await;
+    assert_eq!(r.body["messages"].as_array().unwrap().len(), 1);
+
+    let r = app
+        .public("GET", "/v1/messages/export", Some(&company.key), None)
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.headers["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("text/csv"));
+    let csv = r.body.as_str().unwrap();
+    assert!(csv.starts_with("id,batch_id,channel,recipient,status"));
+    assert_eq!(csv.lines().count(), 3, "header + 2 messages");
+    assert!(csv.contains("+447700900001"));
+
+    // Other companies see nothing.
+    let other = app.create_company("Other").await;
+    let r = app
+        .public("GET", "/v1/messages", Some(&other.key), None)
+        .await;
+    assert_eq!(r.body["messages"].as_array().unwrap().len(), 0);
+}
+
+#[sqlx::test]
+async fn cancel_batch_refunds_messages_not_yet_sent(pool: PgPool) {
+    let mut config = Config::test_defaults();
+    config.client_send_rate = 1; // spread out, so most stay queued
+    let app = TestApp::with(pool, config, SmsProvider::Console, EmailProvider::Console).await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 10).await;
+    let r = app
+        .send_sms(
+            &company.key,
+            &["+447700900001", "+447700900002", "+447700900003"],
+            "hi",
+        )
+        .await;
+    let batch_id = r.body["batch_id"].as_str().unwrap().to_string();
+    worker::run_once(&app.state, Channel::Sms).await.unwrap(); // sends the first one
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 7);
+
+    // A viewer can read batches but not cancel them.
+    let (_, viewer) = app.add_member(&company, "viewer").await;
+    let url = format!("/v1/batches/{batch_id}/cancel");
+    assert_eq!(
+        app.public("POST", &url, Some(&viewer), None).await.status,
+        StatusCode::FORBIDDEN
+    );
+
+    let r = app.public("POST", &url, Some(&company.key), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(
+        (
+            r.body["cancelled"].clone(),
+            r.body["credits_refunded"].clone()
+        ),
+        (json!(2), json!(2))
+    );
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 9);
+    let r = app.public("POST", &url, Some(&company.key), None).await;
+    assert_eq!(r.body["cancelled"], 0, "nothing left to cancel");
+
+    let r = app
+        .public(
+            "GET",
+            &format!("/v1/batches/{batch_id}"),
+            Some(&company.key),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (
+            r.body["sent"].clone(),
+            r.body["cancelled"].clone(),
+            r.body["finished"].clone()
+        ),
+        (json!(1), json!(2), json!(true))
+    );
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM audit_log WHERE action = 'batch.cancelled'")
+            .await,
+        2
+    );
+
+    let other = app.create_company("Other").await;
+    assert_eq!(
+        app.public("POST", &url, Some(&other.key), None)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test]
+async fn retry_failed_messages_charges_again(pool: PgPool) {
+    let app = TestApp::with(
+        pool,
+        Config::test_defaults(),
+        SmsProvider::Failing {
+            kind: FailureKind::Permanent,
+        },
+        EmailProvider::Console,
+    )
+    .await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 3).await;
+    let r = app
+        .send_sms(&company.key, &["+447700900001", "+447700900002"], "hi")
+        .await;
+    let batch_id = r.body["batch_id"].as_str().unwrap().to_string();
+    worker::run_once(&app.state, Channel::Sms).await.unwrap();
+    assert_eq!(
+        app.balance(&company.id, Channel::Sms).await,
+        3,
+        "failures were refunded"
+    );
+
+    let url = format!("/v1/batches/{batch_id}/retry-failed");
+    let r = app.public("POST", &url, Some(&company.key), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["requeued"], 2);
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 1);
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM messages WHERE status = 'queued' AND attempts = 0")
+            .await,
+        2
+    );
+    // Nothing failed any more.
+    assert_eq!(
+        app.public("POST", &url, Some(&company.key), None)
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+
+    // They fail again; now there aren't enough credits to retry both.
+    worker::run_once(&app.state, Channel::Sms).await.unwrap();
+    sqlx::query(&format!(
+        "UPDATE clients SET sms_credits = 1 WHERE id = '{}'",
+        company.id
+    ))
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        app.public("POST", &url, Some(&company.key), None)
+            .await
+            .status,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM messages WHERE status = 'failed'")
+            .await,
+        2,
+        "nothing changed"
+    );
+}
+
+#[sqlx::test]
+async fn contacts_crud_import_and_isolation(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let token = &company.owner;
+
+    let r = app
+        .public(
+            "POST",
+            "/v1/contacts",
+            Some(token),
+            Some(json!({
+                "name": "Wanjiku Kamau", "phone": "0712 345 678", "attributes": { "balance": 1200 }
+            })),
+        )
+        .await;
+    // Local numbers without a country code are refused (international format only).
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+    let r = app
+        .public("POST", "/v1/contacts", Some(token), Some(json!({
+            "name": "Wanjiku Kamau", "phone": "+254 712 345 678", "attributes": { "balance": 1200 }
+        })))
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.body["phone"], "+254712345678");
+    let id = r.body["id"].as_str().unwrap().to_string();
+    let r = app
+        .public(
+            "POST",
+            "/v1/contacts",
+            Some(token),
+            Some(json!({ "phone": "+254712345678" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    for bad in [
+        json!({ "name": "No address" }),
+        json!({ "phone": "123" }),
+        json!({ "email": "nope" }),
+        json!({ "phone": "+254712000000", "attributes": { "bad key": "x" } }),
+        json!({ "phone": "+254712000000", "attributes": { "nested": { "a": 1 } } }),
+    ] {
+        assert_eq!(
+            app.public("POST", "/v1/contacts", Some(token), Some(bad.clone()))
+                .await
+                .status,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+
+    // Import: one update (same phone), two new, one bad row, one in-file duplicate.
+    let r = app
+        .public(
+            "POST",
+            "/v1/contacts/import",
+            Some(token),
+            Some(json!({ "contacts": [
+                { "phone": "+254712345678", "attributes": { "school": "Moi" } },
+                { "name": "Otieno", "phone": "+254722000001" },
+                { "name": "Otieno Again", "phone": "+254722000001" },
+                { "name": "Mail Only", "email": "Mail@Example.com" },
+                { "name": "Broken", "phone": "abc" }
+            ]})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(
+        (
+            r.body["created"].clone(),
+            r.body["updated"].clone(),
+            r.body["invalid"].clone()
+        ),
+        (json!(2), json!(1), json!(1))
+    );
+    assert_eq!(r.body["invalid_rows"][0]["row"], 5);
+
+    let r = app
+        .public("GET", &format!("/v1/contacts/{id}"), Some(token), None)
+        .await;
+    assert_eq!(
+        r.body["name"], "Wanjiku Kamau",
+        "a blank name in the import doesn't erase it"
+    );
+    assert_eq!(
+        r.body["attributes"],
+        json!({ "balance": 1200, "school": "Moi" })
+    );
+
+    let r = app
+        .public("GET", "/v1/contacts?search=otieno", Some(token), None)
+        .await;
+    assert_eq!(r.body["total"], 1);
+    assert_eq!(
+        r.body["contacts"][0]["name"], "Otieno Again",
+        "the later duplicate wins"
+    );
+    let r = app
+        .public("GET", "/v1/contacts?search=%25", Some(token), None)
+        .await;
+    assert_eq!(
+        r.body["total"], 0,
+        "% is matched literally, not as a wildcard"
+    );
+
+    let r = app
+        .public(
+            "PATCH",
+            &format!("/v1/contacts/{id}"),
+            Some(token),
+            Some(json!({ "opted_out": true })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["opted_out"], true);
+    let r = app
+        .public("GET", "/v1/contacts?opted_out=true", Some(token), None)
+        .await;
+    assert_eq!(r.body["total"], 1);
+
+    // Another company can't see or change it.
+    let other = app.create_company("Other").await;
+    for (method, body) in [
+        ("GET", None),
+        ("PATCH", Some(json!({ "name": "x" }))),
+        ("DELETE", None),
+    ] {
+        assert_eq!(
+            app.public(
+                method,
+                &format!("/v1/contacts/{id}"),
+                Some(&other.owner),
+                body
+            )
+            .await
+            .status,
+            StatusCode::NOT_FOUND
+        );
+    }
+    // Billing staff don't manage contacts.
+    let (_, billing) = app.add_member(&company, "billing").await;
+    assert_eq!(
+        app.public("GET", "/v1/contacts", Some(&billing), None)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+
+    assert_eq!(
+        app.public("DELETE", &format!("/v1/contacts/{id}"), Some(token), None)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.public("GET", &format!("/v1/contacts/{id}"), Some(token), None)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test]
+async fn groups_and_members(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let other = app.create_company("Other").await;
+    let token = &company.key; // keys may manage contacts
+
+    let group = app
+        .public(
+            "POST",
+            "/v1/groups",
+            Some(token),
+            Some(json!({ "name": "Parents" })),
+        )
+        .await;
+    assert_eq!(group.status, StatusCode::CREATED, "{:?}", group.body);
+    let group_id = group.body["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        app.public(
+            "POST",
+            "/v1/groups",
+            Some(token),
+            Some(json!({ "name": "parents" }))
+        )
+        .await
+        .status,
+        StatusCode::CONFLICT,
+        "names are unique ignoring case"
+    );
+
+    let mine = app
+        .public(
+            "POST",
+            "/v1/contacts",
+            Some(token),
+            Some(json!({ "phone": "+254712345678" })),
+        )
+        .await;
+    let theirs = app
+        .public(
+            "POST",
+            "/v1/contacts",
+            Some(&other.key),
+            Some(json!({ "phone": "+254799999999" })),
+        )
+        .await;
+    let members = format!("/v1/groups/{group_id}/members");
+    let r = app
+        .public(
+            "POST",
+            &members,
+            Some(token),
+            Some(json!({ "contact_ids": [mine.body["id"], theirs.body["id"]] })),
+        )
+        .await;
+    assert_eq!(
+        r.body["added"], 1,
+        "another company's contact can't be added"
+    );
+
+    let r = app.public("GET", "/v1/groups", Some(token), None).await;
+    assert_eq!(r.body[0]["members"], 1);
+    let r = app
+        .public(
+            "GET",
+            &format!("/v1/contacts?group_id={group_id}"),
+            Some(token),
+            None,
+        )
+        .await;
+    assert_eq!(r.body["total"], 1);
+
+    let r = app
+        .public(
+            "DELETE",
+            &members,
+            Some(token),
+            Some(json!({ "contact_ids": [mine.body["id"]] })),
+        )
+        .await;
+    assert_eq!(r.body["removed"], 1);
+    assert_eq!(
+        app.public(
+            "POST",
+            &members,
+            Some(&other.key),
+            Some(json!({ "contact_ids": [theirs.body["id"]] }))
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND,
+        "another company's group"
+    );
+    assert_eq!(
+        app.public(
+            "DELETE",
+            &format!("/v1/groups/{group_id}"),
+            Some(token),
+            None
+        )
+        .await
+        .status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM contacts").await,
+        2,
+        "deleting a group keeps its contacts"
+    );
+}
+
+#[sqlx::test]
+async fn templates_crud_and_preview(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let token = &company.owner;
+
+    for bad in [
+        json!({ "name": "x", "channel": "sms", "body": "Hi {{first name}}" }),
+        json!({ "name": "x", "channel": "sms", "body": "Hi {{name" }),
+        json!({ "name": "x", "channel": "sms", "body": "Hi", "subject": "SMS has none" }),
+        json!({ "name": "x", "channel": "email", "body": "Hi" }),
+        json!({ "name": "", "channel": "sms", "body": "Hi" }),
+    ] {
+        assert_eq!(
+            app.public("POST", "/v1/templates", Some(token), Some(bad.clone()))
+                .await
+                .status,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    let r = app
+        .public(
+            "POST",
+            "/v1/templates",
+            Some(token),
+            Some(json!({
+                "name": "Fee reminder", "channel": "sms",
+                "body": "Hi {{first_name|Parent}}, fees balance is KES {{balance|0}}."
+            })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let id = r.body["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        app.public(
+            "POST",
+            "/v1/templates",
+            Some(token),
+            Some(json!({ "name": "fee REMINDER", "channel": "sms", "body": "x" }))
+        )
+        .await
+        .status,
+        StatusCode::CONFLICT
+    );
+
+    let contact = app
+        .public("POST", "/v1/contacts", Some(token), Some(json!({
+            "name": "Wanjiku Kamau", "phone": "+254712345678", "attributes": { "balance": "4,500" }
+        })))
+        .await;
+    let preview = format!("/v1/templates/{id}/preview");
+    let r = app
+        .public(
+            "POST",
+            &preview,
+            Some(token),
+            Some(json!({ "contact_id": contact.body["id"] })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["body"], "Hi Wanjiku, fees balance is KES 4,500.");
+    assert_eq!(r.body["credits_per_message"], 1);
+    let r = app
+        .public("POST", &preview, Some(token), Some(json!({})))
+        .await;
+    assert_eq!(r.body["body"], "Hi Parent, fees balance is KES 0.");
+
+    let r = app
+        .public(
+            "PATCH",
+            &format!("/v1/templates/{id}"),
+            Some(token),
+            Some(json!({ "body": "Hello {{name}}" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["body"], "Hello {{name}}");
+    let r = app
+        .public("GET", "/v1/templates?channel=email", Some(token), None)
+        .await;
+    assert_eq!(r.body.as_array().unwrap().len(), 0);
+
+    let other = app.create_company("Other").await;
+    assert_eq!(
+        app.public(
+            "GET",
+            &format!("/v1/templates/{id}"),
+            Some(&other.owner),
+            None
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.public("DELETE", &format!("/v1/templates/{id}"), Some(token), None)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[sqlx::test]
+async fn personalised_send_to_a_group(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 100).await;
+    let token = &company.owner;
+
+    let group = app
+        .public(
+            "POST",
+            "/v1/groups",
+            Some(token),
+            Some(json!({ "name": "Parents" })),
+        )
+        .await;
+    let group_id = group.body["id"].as_str().unwrap().to_string();
+    let r = app
+        .public("POST", "/v1/contacts/import", Some(token), Some(json!({ "group_id": group_id, "contacts": [
+            { "name": "Wanjiku Kamau", "phone": "+254712000001", "attributes": { "balance": "4,500" } },
+            { "name": "Otieno", "phone": "+254712000002" },
+            { "name": "Opted Out", "phone": "+254712000003" },
+            { "name": "Bounced", "phone": "+254712000004" },
+            { "email": "no-phone@example.com" }
+        ]})))
+        .await;
+    assert_eq!(r.body["created"], 5, "{:?}", r.body);
+    sqlx::query("UPDATE contacts SET opted_out = TRUE WHERE phone = '+254712000003'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO suppressions (channel, recipient, reason) VALUES ('sms', '+254712000004', 'manual')")
+        .execute(&app.state.db).await.unwrap();
+
+    let r = app
+        .public("POST", "/v1/send", Some(token), Some(json!({
+            "channel": "sms",
+            "group_ids": [group_id],
+            "to": ["+254799000000"],
+            "message": "Hi {{first_name|Parent}}, balance {{balance|0}}. {{school|Our school}} thanks you.",
+            "variables": { "school": "Moi Girls" }
+        })))
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    // Typed number + Wanjiku + Otieno; opted-out left out of the group,
+    // the suppressed number skipped (not charged), no-phone contact ignored.
+    assert_eq!(r.body["messages"], 3, "{:?}", r.body);
+    assert_eq!(r.body["skipped"], 1);
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 97);
+
+    let body_for = |phone: &'static str| {
+        let db = app.state.db.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT COALESCE(m.body_override, b.body) FROM messages m JOIN batches b ON b.id = m.batch_id
+                 WHERE m.recipient = $1",
+            )
+            .bind(phone)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(
+        body_for("+254712000001").await,
+        "Hi Wanjiku, balance 4,500. Moi Girls thanks you."
+    );
+    assert_eq!(
+        body_for("+254712000002").await,
+        "Hi Otieno, balance 0. Moi Girls thanks you."
+    );
+    assert_eq!(
+        body_for("+254799000000").await,
+        "Hi Parent, balance 0. Moi Girls thanks you."
+    );
+
+    // The worker sends the personalised text.
+    assert_eq!(worker::run_once(&app.state, Channel::Sms).await.unwrap(), 3);
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM messages WHERE status = 'sent'")
+            .await,
+        3
+    );
+}
+
+#[sqlx::test]
+async fn send_endpoint_validation_and_permissions(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 10).await;
+    let token = &company.owner;
+    let email_template = app
+        .public(
+            "POST",
+            "/v1/templates",
+            Some(token),
+            Some(json!({
+                "name": "Welcome", "channel": "email", "subject": "Hi {{name}}", "body": "Welcome!"
+            })),
+        )
+        .await;
+
+    let cases = [
+        (
+            json!({ "channel": "sms", "to": ["+254712000001"] }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "channel": "sms", "to": ["+254712000001"], "message": "x", "template_id": email_template.body["id"] }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "channel": "sms", "to": ["+254712000001"], "template_id": email_template.body["id"] }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "channel": "sms", "message": "x" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "channel": "sms", "group_ids": [Uuid::new_v4()], "message": "x" }),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            json!({ "channel": "sms", "to": ["+254712000001"], "message": "x", "repeat": "hourly" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "channel": "sms", "to": ["+254712000001"], "message": "x", "send_at": "tomorrow" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "channel": "sms", "to": ["+254712000001"], "message": "x", "send_at": "2020-01-01T00:00:00Z" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "channel": "sms", "to": ["+254712000001"], "message": "x", "variables": { "bad key": "v" } }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "channel": "sms", "to": ["+254712000001"], "message": "{{name}}" }),
+            StatusCode::BAD_REQUEST,
+        ),
+    ];
+    for (body, expected) in cases {
+        let r = app
+            .public("POST", "/v1/send", Some(token), Some(body.clone()))
+            .await;
+        assert_eq!(r.status, expected, "{body} -> {:?}", r.body);
+    }
+    // Billing can't send.
+    let (_, billing) = app.add_member(&company, "billing").await;
+    let ok = json!({ "channel": "sms", "to": ["+254712000001"], "message": "hello" });
+    assert_eq!(
+        app.public("POST", "/v1/send", Some(&billing), Some(ok.clone()))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    // Idempotency works on /v1/send too.
+    let send_with_key = |body: Value| {
+        let request = build(
+            "POST",
+            "/v1/send",
+            Some(token),
+            Some(&body),
+            &[("idempotency-key", "same-1")],
+        );
+        send(&app.public, request)
+    };
+    assert_eq!(send_with_key(ok.clone()).await.status, StatusCode::ACCEPTED);
+    assert_eq!(send_with_key(ok).await.body["status"], "already_accepted");
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 9);
+}
+
+#[sqlx::test]
+async fn scheduled_sends_run_repeat_and_can_be_managed(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 10).await;
+    let in_an_hour = sms_email_platform::timestamp::Timestamp(
+        time::OffsetDateTime::now_utc() + time::Duration::hours(1),
+    )
+    .to_rfc3339();
+
+    let r = app
+        .public(
+            "POST",
+            "/v1/send",
+            Some(&company.key),
+            Some(json!({
+                "channel": "sms", "to": ["+254712000001"], "message": "Weekly hello",
+                "send_at": in_an_hour, "repeat": "weekly", "name": "Monday hello"
+            })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.body["estimated_credits_per_run"], 1);
+    let id = r.body["schedule_id"].as_str().unwrap().to_string();
+    assert_eq!(
+        app.balance(&company.id, Channel::Sms).await,
+        10,
+        "nothing charged yet"
+    );
+    assert_eq!(
+        sms_email_platform::scheduler::run_due(&app.state)
+            .await
+            .unwrap(),
+        0,
+        "not due"
+    );
+
+    // Make it due and run it.
+    sqlx::query("UPDATE scheduled_sends SET next_run_at = now() - interval '1 second'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        sms_email_platform::scheduler::run_due(&app.state)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 9);
+    let r = app
+        .public(
+            "GET",
+            &format!("/v1/schedules/{id}"),
+            Some(&company.key),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(
+        (r.body["status"].clone(), r.body["run_count"].clone()),
+        (json!("active"), json!(1))
+    );
+    assert!(r.body["last_batch_id"].is_string());
+    assert_eq!(r.body["spec"]["message"], "Weekly hello");
+    assert_eq!(
+        sms_email_platform::scheduler::run_due(&app.state)
+            .await
+            .unwrap(),
+        0,
+        "next run is next week"
+    );
+
+    // Crash safety: replaying the same run number never sends twice.
+    sqlx::query(
+        "UPDATE scheduled_sends SET run_count = 0, next_run_at = now() - interval '1 second'",
+    )
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    sms_email_platform::scheduler::run_due(&app.state)
+        .await
+        .unwrap();
+    assert_eq!(app.count("SELECT COUNT(*) FROM batches").await, 1);
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 9);
+
+    // Pause, resume, cancel.
+    let act =
+        |path: String, method: &'static str| app.public(method, &path, Some(&company.key), None);
+    assert_eq!(
+        act(format!("/v1/schedules/{id}/pause"), "POST")
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        act(format!("/v1/schedules/{id}/pause"), "POST")
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        act(format!("/v1/schedules/{id}/resume"), "POST")
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        act(format!("/v1/schedules/{id}"), "DELETE").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        act(format!("/v1/schedules/{id}"), "DELETE").await.status,
+        StatusCode::CONFLICT
+    );
+    let r = app
+        .public("GET", "/v1/schedules", Some(&company.key), None)
+        .await;
+    assert_eq!(r.body[0]["status"], "cancelled");
+
+    let other = app.create_company("Other").await;
+    assert_eq!(
+        app.public(
+            "GET",
+            &format!("/v1/schedules/{id}"),
+            Some(&other.key),
+            None
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test]
+async fn schedules_skip_without_credits_and_pause_when_access_is_lost(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    // No credits at all.
+    let r = app
+        .public(
+            "POST",
+            "/v1/send",
+            Some(&company.key),
+            Some(json!({
+                "channel": "sms", "to": ["+254712000001"], "message": "Daily", "repeat": "daily"
+            })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(
+        sms_email_platform::scheduler::run_due(&app.state)
+            .await
+            .unwrap(),
+        1
+    );
+    let (status, error): (String, Option<String>) =
+        sqlx::query_as("SELECT status, last_error FROM scheduled_sends")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(status, "active", "recurring schedules carry on");
+    assert!(error.unwrap().contains("not enough credits"));
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM notifications WHERE kind = 'schedule_problem'")
+            .await,
+        1
+    );
+
+    // The key that created it is revoked: the next run pauses instead.
+    let key_id: Uuid = sqlx::query_scalar("SELECT created_by_key FROM scheduled_sends")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let r = app
+        .public(
+            "DELETE",
+            &format!("/v1/api-keys/{key_id}"),
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert!(r.status.is_success(), "{:?}", r.body);
+    sqlx::query("UPDATE scheduled_sends SET next_run_at = now() - interval '1 second'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    sms_email_platform::scheduler::run_due(&app.state)
+        .await
+        .unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM scheduled_sends")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(status, "paused");
+}
+
+#[sqlx::test]
+async fn africastalking_delivery_reports(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 10).await;
+    app.send_sms(&company.key, &["+447700900001", "+447700900002"], "hi")
+        .await;
+    worker::run_once(&app.state, Channel::Sms).await.unwrap();
+    let first = provider_id_of(&app, "+447700900001").await;
+    let second = provider_id_of(&app, "+447700900002").await;
+    let report = |secret: &str, form: String| {
+        send(
+            &app.public,
+            raw_request(
+                &format!("/webhooks/africastalking/{secret}"),
+                "application/x-www-form-urlencoded",
+                form,
+            ),
+        )
+    };
+
+    assert_eq!(
+        report("wrong", format!("id={first}&status=Success"))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let r = report(
+        DELIVERY_SECRET,
+        format!("id={first}&status=Success&phoneNumber=%2B447700900001"),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["recorded"], true);
+    // Intermediate steps change nothing; a late "Failed" can't undo "delivered".
+    report(DELIVERY_SECRET, format!("id={first}&status=Buffered")).await;
+    report(
+        DELIVERY_SECRET,
+        format!("id={first}&status=Failed&failureReason=AbsentSubscriber"),
+    )
+    .await;
+    let r = report(
+        DELIVERY_SECRET,
+        format!("id={second}&status=Failed&failureReason=AbsentSubscriber"),
+    )
+    .await;
+    assert_eq!(r.body["recorded"], true);
+
+    let (status, detail): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT delivery_status, delivery_detail FROM messages WHERE provider_message_id = $1",
+    )
+    .bind(&first)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!((status.as_deref(), detail), (Some("delivered"), None));
+    let r = app
+        .public("GET", "/v1/stats/summary", Some(&company.key), None)
+        .await;
+    assert_eq!(r.body["channels"]["sms"]["delivered"], 1);
+    assert_eq!(r.body["channels"]["sms"]["undelivered"], 1);
+    assert_eq!(r.body["channels"]["sms"]["delivery_rate_percent"], 50.0);
+    assert_eq!(
+        app.balance(&company.id, Channel::Sms).await,
+        8,
+        "undelivered SMS are not refunded"
+    );
+}
+
+#[sqlx::test]
+async fn ses_bounces_and_complaints_feed_the_suppression_list(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "email", 10).await;
+    let email = json!({ "to": ["gone@example.com", "angry@example.com", "happy@example.com"], "subject": "Hi", "body": "Hello" });
+    app.public("POST", "/v1/email", Some(&company.key), Some(email))
+        .await;
+    worker::run_once(&app.state, Channel::Email).await.unwrap();
+    let gone = provider_id_of(&app, "gone@example.com").await;
+    let angry = provider_id_of(&app, "angry@example.com").await;
+    let happy = provider_id_of(&app, "happy@example.com").await;
+    let ses = |body: String| {
+        send(
+            &app.public,
+            raw_request(
+                &format!("/webhooks/ses/{DELIVERY_SECRET}"),
+                "text/plain; charset=UTF-8",
+                body,
+            ),
+        )
+    };
+
+    let r = ses(sns_notification(json!({
+        "eventType": "Bounce", "mail": { "messageId": gone },
+        "bounce": { "bounceType": "Permanent", "bounceSubType": "General",
+                    "bouncedRecipients": [{ "emailAddress": "Gone@Example.com" }] }
+    })))
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    ses(sns_notification(json!({
+        "notificationType": "Complaint", "mail": { "messageId": angry },
+        "complaint": { "complainedRecipients": [{ "emailAddress": "angry@example.com" }] }
+    })))
+    .await;
+    ses(sns_notification(
+        json!({ "eventType": "Delivery", "mail": { "messageId": happy } }),
+    ))
+    .await;
+
+    let statuses: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT recipient, delivery_status FROM messages ORDER BY recipient")
+            .fetch_all(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(
+        statuses,
+        vec![
+            ("angry@example.com".into(), Some("complained".into())),
+            ("gone@example.com".into(), Some("bounced".into())),
+            ("happy@example.com".into(), Some("delivered".into())),
+        ]
+    );
+
+    // Wrong SNS topic: refused.
+    let forged = json!({ "Type": "Notification", "TopicArn": "arn:aws:sns:eu-west-1:999:evil",
+                         "Message": json!({ "eventType": "Delivery", "mail": { "messageId": gone } }).to_string() });
+    assert_eq!(ses(forged.to_string()).await.status, StatusCode::FORBIDDEN);
+
+    // Future sends skip suppressed addresses (for EVERY company) at no charge.
+    let other = app.create_company("Other").await;
+    app.top_up(&other.id, "email", 10).await;
+    let r = app
+        .public(
+            "POST",
+            "/v1/email",
+            Some(&other.key),
+            Some(json!({
+                "to": ["gone@example.com", "new@example.com"], "subject": "Hi", "body": "Hello"
+            })),
+        )
+        .await;
+    assert_eq!(
+        (r.body["messages"].clone(), r.body["skipped"].clone()),
+        (json!(1), json!(1))
+    );
+    let r = app
+        .public(
+            "POST",
+            "/v1/email",
+            Some(&other.key),
+            Some(json!({ "to": ["angry@example.com"], "subject": "Hi", "body": "Hello" })),
+        )
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::BAD_REQUEST,
+        "only suppressed recipients"
+    );
+    assert_eq!(app.balance(&other.id, Channel::Email).await, 9);
+
+    // Staff can see and lift a suppression.
+    let r = app
+        .as_owner(
+            "GET",
+            "/admin/suppressions?recipient=gone@example.com",
+            None,
+        )
+        .await;
+    assert_eq!(r.body[0]["reason"], "bounce");
+    assert_eq!(
+        app.as_owner("DELETE", "/admin/suppressions/email/gone@example.com", None)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(app.count("SELECT COUNT(*) FROM suppressions").await, 1);
+}
+
+/// A tiny webhook receiver on 127.0.0.1 that records what it gets.
+type Received = std::sync::Arc<std::sync::Mutex<Vec<(HeaderMap, String)>>>;
+
+async fn start_receiver() -> (String, Received) {
+    use axum::extract::State;
+    let received: Received = Default::default();
+    async fn ok(State(r): State<Received>, headers: HeaderMap, body: String) -> StatusCode {
+        r.lock().unwrap().push((headers, body));
+        StatusCode::OK
+    }
+    async fn broken() -> StatusCode {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+    let router = Router::new()
+        .route("/hook", axum::routing::post(ok))
+        .route("/broken", axum::routing::post(broken))
+        .with_state(received.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (base, received)
+}
+
+#[sqlx::test]
+async fn webhooks_are_signed_delivered_and_retried(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 10).await;
+    let (base, received) = start_receiver().await;
+
+    // People only: API keys can never manage webhooks.
+    let body =
+        json!({ "url": format!("{base}/hook"), "events": ["message.sent", "message.delivered"] });
+    assert_eq!(
+        app.public(
+            "POST",
+            "/v1/webhooks",
+            Some(&company.key),
+            Some(body.clone())
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        app.public(
+            "POST",
+            "/v1/webhooks",
+            Some(&company.owner),
+            Some(json!({ "url": format!("{base}/hook"), "events": ["message.everything"] }))
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    let r = app
+        .public("POST", "/v1/webhooks", Some(&company.owner), Some(body))
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let secret = r.body["secret"].as_str().unwrap().to_string();
+    let endpoint_id = r.body["id"].as_str().unwrap().to_string();
+    assert!(secret.starts_with("whsec_"));
+    let stored: String = sqlx::query_scalar("SELECT secret_encrypted FROM webhook_endpoints")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert!(!stored.contains(&secret), "the secret is stored encrypted");
+    let r = app
+        .public("GET", "/v1/webhooks", Some(&company.owner), None)
+        .await;
+    assert!(
+        r.body[0].get("secret").is_none(),
+        "listing never shows the secret"
+    );
+
+    // A send produces a signed "message.sent" delivery.
+    app.send_sms(&company.key, &["+447700900001"], "hi").await;
+    worker::run_once(&app.state, Channel::Sms).await.unwrap();
+    assert_eq!(
+        sms_email_platform::webhooks::deliver_due(&app.state)
+            .await
+            .unwrap(),
+        1
+    );
+    let (headers, payload) = received.lock().unwrap()[0].clone();
+    assert_eq!(headers["stemic-event"], "message.sent");
+    let signature = headers["stemic-signature"].to_str().unwrap().to_string();
+    let timestamp: i64 = signature
+        .split(',')
+        .next()
+        .unwrap()
+        .trim_start_matches("t=")
+        .parse()
+        .unwrap();
+    assert_eq!(
+        signature,
+        sms_email_platform::webhooks::signature(&secret, timestamp, &payload)
+    );
+    let payload: Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(payload["event"], "message.sent");
+    assert_eq!(payload["data"]["recipient"], "+447700900001");
+
+    // Test event, and the delivery log.
+    let r = app
+        .public(
+            "POST",
+            &format!("/v1/webhooks/{endpoint_id}/test"),
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED);
+    sms_email_platform::webhooks::deliver_due(&app.state)
+        .await
+        .unwrap();
+    assert_eq!(received.lock().unwrap().len(), 2);
+    let r = app
+        .public(
+            "GET",
+            &format!("/v1/webhooks/{endpoint_id}/deliveries"),
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert!(r
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|d| d["status"] == "delivered"));
+
+    // A failing server: the delivery stays pending for a later retry.
+    let r = app
+        .public(
+            "POST",
+            "/v1/webhooks",
+            Some(&company.owner),
+            Some(json!({ "url": format!("{base}/broken") })),
+        )
+        .await;
+    let broken_id = r.body["id"].as_str().unwrap().to_string();
+    app.public(
+        "POST",
+        &format!("/v1/webhooks/{broken_id}/test"),
+        Some(&company.owner),
+        None,
+    )
+    .await;
+    sms_email_platform::webhooks::deliver_due(&app.state)
+        .await
+        .unwrap();
+    let (status, attempts, code): (String, i32, Option<i32>) = sqlx::query_as(
+        "SELECT status, attempts, last_status_code FROM webhook_deliveries WHERE endpoint_id = $1::uuid",
+    )
+    .bind(&broken_id).fetch_one(&app.state.db).await.unwrap();
+    assert_eq!((status.as_str(), attempts, code), ("pending", 1, Some(500)));
+
+    // Another company can't see these endpoints.
+    let other = app.create_company("Other").await;
+    assert_eq!(
+        app.public(
+            "GET",
+            &format!("/v1/webhooks/{endpoint_id}/deliveries"),
+            Some(&other.owner),
+            None
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test]
+async fn webhook_urls_must_be_public_in_normal_mode(pool: PgPool) {
+    let mut config = Config::test_defaults();
+    config.webhook_allow_private_urls = false;
+    let app = TestApp::with(pool, config, SmsProvider::Console, EmailProvider::Console).await;
+    let company = app.create_company("Acme").await;
+    for url in [
+        "http://127.0.0.1:9000/hook",
+        "https://127.0.0.1/hook",
+        "https://169.254.169.254/latest",
+        "https://localhost/x",
+        "https://10.0.0.5/x",
+        "ftp://example.com/",
+    ] {
+        let r = app
+            .public(
+                "POST",
+                "/v1/webhooks",
+                Some(&company.owner),
+                Some(json!({ "url": url })),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{url} must be refused");
+    }
+    let r = app
+        .public(
+            "POST",
+            "/v1/webhooks",
+            Some(&company.owner),
+            Some(json!({ "url": "https://hooks.example.com/stemic" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
 }

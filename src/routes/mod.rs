@@ -11,17 +11,23 @@
 mod account;
 mod admin;
 mod api_keys;
+mod contacts;
+mod delivery;
 mod messages;
+mod send;
 pub mod staff;
+mod stats;
+mod templates;
 pub mod topups;
 mod users;
+mod webhooks;
 
 use std::time::Duration;
 
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::HeaderMap;
 use axum::http::{header, HeaderValue};
-use axum::routing::{get, patch, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -55,10 +61,7 @@ pub fn public_router(state: AppState) -> Router {
             "/v1/api-keys",
             get(api_keys::list_keys).post(api_keys::create_key),
         )
-        .route(
-            "/v1/api-keys/{id}",
-            axum::routing::delete(api_keys::revoke_key),
-        )
+        .route("/v1/api-keys/{id}", delete(api_keys::revoke_key))
         // ---- Account ----
         .route("/v1/account", get(account::get_account))
         .route("/v1/account/alerts", put(account::update_alert_settings))
@@ -70,7 +73,75 @@ pub fn public_router(state: AppState) -> Router {
         // ---- Sending ----
         .route("/v1/sms", post(messages::send_sms))
         .route("/v1/email", post(messages::send_email))
+        .route("/v1/send", post(send::send))
         .route("/v1/batches/{id}", get(messages::batch_status))
+        .route("/v1/batches/{id}/cancel", post(messages::cancel_batch))
+        .route(
+            "/v1/batches/{id}/retry-failed",
+            post(messages::retry_failed),
+        )
+        .route("/v1/messages", get(messages::list_messages))
+        .route("/v1/messages/export", get(messages::export_messages))
+        // ---- Scheduled sends ----
+        .route("/v1/schedules", get(send::list_schedules))
+        .route(
+            "/v1/schedules/{id}",
+            get(send::get_schedule).delete(send::cancel_schedule),
+        )
+        .route("/v1/schedules/{id}/pause", post(send::pause_schedule))
+        .route("/v1/schedules/{id}/resume", post(send::resume_schedule))
+        // ---- Address book & templates ----
+        .route(
+            "/v1/contacts",
+            get(contacts::list_contacts).post(contacts::create_contact),
+        )
+        .route("/v1/contacts/import", post(contacts::import_contacts))
+        .route(
+            "/v1/contacts/{id}",
+            get(contacts::get_contact)
+                .patch(contacts::update_contact)
+                .delete(contacts::delete_contact),
+        )
+        .route(
+            "/v1/groups",
+            get(contacts::list_groups).post(contacts::create_group),
+        )
+        .route(
+            "/v1/groups/{id}",
+            patch(contacts::update_group).delete(contacts::delete_group),
+        )
+        .route(
+            "/v1/groups/{id}/members",
+            post(contacts::add_members).delete(contacts::remove_members),
+        )
+        .route(
+            "/v1/templates",
+            get(templates::list_templates).post(templates::create_template),
+        )
+        .route(
+            "/v1/templates/{id}",
+            get(templates::get_template)
+                .patch(templates::update_template)
+                .delete(templates::delete_template),
+        )
+        .route(
+            "/v1/templates/{id}/preview",
+            post(templates::preview_template),
+        )
+        // ---- Stats ----
+        .route("/v1/stats/summary", get(stats::summary))
+        .route("/v1/stats/daily", get(stats::daily))
+        // ---- Webhooks to the customer's own system ----
+        .route(
+            "/v1/webhooks",
+            get(webhooks::list_endpoints).post(webhooks::create_endpoint),
+        )
+        .route("/v1/webhooks/{id}", delete(webhooks::delete_endpoint))
+        .route("/v1/webhooks/{id}/test", post(webhooks::test_endpoint))
+        .route(
+            "/v1/webhooks/{id}/deliveries",
+            get(webhooks::list_deliveries),
+        )
         // ---- Buying credits ----
         .route(
             "/v1/topups/mpesa",
@@ -78,7 +149,13 @@ pub fn public_router(state: AppState) -> Router {
         )
         .route("/v1/topups/mpesa/{id}", get(topups::get_mpesa_topup))
         // Safaricom calls this; the secret in the path is checked in the handler.
-        .route("/webhooks/mpesa/{secret}", post(topups::mpesa_callback));
+        .route("/webhooks/mpesa/{secret}", post(topups::mpesa_callback))
+        // Delivery reports from providers (secret checked in the handlers).
+        .route(
+            "/webhooks/africastalking/{secret}",
+            post(delivery::africastalking_report),
+        )
+        .route("/webhooks/ses/{secret}", post(delivery::ses_event));
     with_protection(routes, state)
 }
 
@@ -103,6 +180,12 @@ pub fn admin_router(state: AppState) -> Router {
             put(staff::assign_client).delete(staff::unassign_client),
         )
         .route("/admin/audit-log", get(staff::audit_log))
+        .route("/admin/stats/overview", get(stats::platform_overview))
+        .route("/admin/suppressions", get(delivery::list_suppressions))
+        .route(
+            "/admin/suppressions/{channel}/{recipient}",
+            delete(delivery::remove_suppression),
+        )
         // ---- M-Pesa payments nobody could settle automatically ----
         .route(
             "/admin/payments/review",

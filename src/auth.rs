@@ -161,6 +161,29 @@ impl ClientPrincipal {
         }
     }
 
+    /// For endpoints whose permission depends on the request (e.g. "send"
+    /// needs sms:send or email:send depending on the channel). Applies the
+    /// same rules as the `Member<P>` extractor, at run time.
+    pub fn require(&self, permission: ClientPermission) -> Result<(), AppError> {
+        if let ClientActor::User {
+            must_change_password: true,
+            ..
+        } = self.actor
+        {
+            return Err(AppError::Forbidden(
+                "change your temporary password first: POST /v1/auth/change-password".into(),
+            ));
+        }
+        if self.has(permission) {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden(format!(
+                "you don't have the '{}' permission",
+                permission.as_str()
+            )))
+        }
+    }
+
     /// All permissions this caller has.
     pub fn permissions(&self) -> Vec<ClientPermission> {
         ClientPermission::ALL
