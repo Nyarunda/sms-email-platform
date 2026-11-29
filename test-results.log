@@ -1,0 +1,141 @@
+   Compiling sms-email-platform v0.1.0 (C:\Users\hp\Downloads\sms-email-platform\sms-email-platform)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 37.88s
+     Running unittests src\lib.rs (target\debug\build\sms-email-platform/7da86edf32701c63\out\sms_email_platform-7da86edf32701c63.exe)
+
+running 44 tests
+test alerts::tests::levels ... ok
+test auth::tests::constant_time_compare_works ... ok
+test auth::tests::api_key_scopes_are_enforced ... ok
+test alerts::tests::severity_order ... ok
+test auth::tests::user_permissions_come_from_role ... ok
+test auth::tests::tokens ... ok
+test mpesa::tests::only_known_codes_are_final ... ok
+test mpesa::tests::callback_success_and_failure ... ok
+test config::tests::production_refuses_unsafe_settings ... ok
+test mpesa::tests::phones ... ok
+test mpesa::tests::password ... ok
+test pacer::tests::back_off_pauses_everyone ... ok
+test pacer::tests::slots_are_spread_at_the_rate ... ok
+test pacer::tests::unlimited_never_waits ... ok
+test passwords::tests::password_rules ... ok
+test permissions::tests::api_keys_can_never_manage_access ... ok
+test permissions::tests::client_roles ... ok
+test permissions::tests::nobody_can_promote_to_their_own_level ... ok
+test permissions::tests::staff_roles ... ok
+test permissions::tests::text_round_trip ... ok
+test providers::tests::africastalking_success_and_failures ... ok
+test providers::tests::form_encoding ... ok
+test routes::tests::webhook_secrets_never_reach_logs ... ok
+test routes::topups::tests::prices_round_up_to_whole_shillings ... ok
+test secrets::tests::key_validation ... ok
+test secrets::tests::key_rotation ... ok
+test secrets::tests::round_trip_and_tamper_detection ... ok
+test security::tests::has_tokens_does_not_consume ... ok
+test security::tests::masking ... ok
+test security::tests::rate_limiter_allows_burst_then_blocks ... ok
+test security::tests::ttl_cache_get_remove_and_disable ... ok
+test sms_segments::tests::emoji_switches_to_unicode_limits ... ok
+test sms_segments::tests::extended_characters_count_double ... ok
+test totp::tests::base32_round_trip ... ok
+test sms_segments::tests::long_plain_text_is_split_into_153_char_parts ... ok
+test sms_segments::tests::short_plain_text_is_one_segment ... ok
+test totp::tests::rfc6238_test_vectors ... ok
+test validation::tests::dedupe_keeps_order ... ok
+test totp::tests::uri_format ... ok
+test totp::tests::verify_accepts_drift_and_blocks_replay ... ok
+test validation::tests::emails ... ok
+test validation::tests::phones ... ok
+test worker::tests::backoff_doubles_with_jitter_and_a_cap ... ok
+test passwords::tests::hash_and_verify ... ok
+
+test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+     Running unittests src\main.rs (target\debug\build\sms-email-platform/505d4aed038ca32d\out\sms_email_platform-505d4aed038ca32d.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\api.rs (target\debug\build\sms-email-platform/a66ab4ac9cb10ce7\out\api-a66ab4ac9cb10ce7.exe)
+
+running 77 tests
+test admin_endpoints_require_a_staff_session ... ok
+test account_details_and_alert_settings ... ok
+test a_big_batch_does_not_block_other_companies ... ok
+test account_managers_are_scoped_to_assigned_companies ... ok
+test admin_routes_are_not_on_the_public_router ... ok
+test api_key_scopes_are_enforced ... ok
+test api_keys_cannot_escalate_privileges ... ok
+test api_keys_list_and_revoke ... ok
+test batch_status_and_isolation_between_companies ... ok
+test audit_log_records_actions_and_is_restricted ... ok
+test companies_are_rate_limited ... ok
+test companies_cannot_touch_each_others_users ... ok
+test company_endpoints_require_authentication ... ok
+test concurrent_sends_never_overspend ... ok
+test create_company_validates_input ... ok
+test deactivated_users_lose_access ... ok
+test deactivating_staff_ends_their_sessions ... ok
+test crashed_worker_messages_are_picked_up_again ... ok
+test encryption_key_rotation_keeps_two_factor_working ... ok
+test duplicate_recipients_are_charged_once ... ok
+test expired_leases_become_unknown_instead_of_resending ... ok
+test health_works_on_both_routers ... ok
+test html_email_is_stored_and_sent ... ok
+test each_role_can_do_exactly_its_job ... ok
+test idempotency_key_prevents_double_sending ... ok
+test me_shows_role_and_permissions ... ok
+test lost_phone_two_factor_reset_by_a_senior ... ok
+test lease_heartbeat_renews_only_its_own_messages ... ok
+test low_balance_alerts_fire_once_per_level ... ok
+test mpesa_disabled_refuses_topups ... ok
+test mpesa_forged_callbacks_change_nothing ... ok
+test mpesa_ambiguous_lost_prompt_goes_to_review_not_to_a_guess ... ok
+test mpesa_forged_failure_cannot_cancel_a_real_payment ... ok
+test mpesa_late_callback_fills_in_the_receipt ... ok
+test mpesa_retries_and_double_clicks_send_one_prompt ... ok
+test mpesa_lost_prompt_is_recovered_from_its_callback ... ok
+test mpesa_lost_callback_is_reconciled ... ok
+test mpesa_topup_end_to_end ... ok
+test mpesa_simultaneous_double_clicks_send_one_prompt ... ok
+test mpesa_unknown_outcome_goes_to_staff_review ... ok
+test mpesa_topup_rules_and_permissions ... ok
+test old_callback_bodies_are_redacted ... ok
+test oversized_body_is_rejected ... ok
+test new_staff_need_their_enrolment_code_to_set_up_two_factor ... ok
+test permanent_failures_are_refunded_once ... ok
+test security_headers_are_set ... ok
+test review_payments_still_settle_when_safaricom_answers_late ... ok
+test provider_rate_limit_spaces_out_sends ... ok
+test send_email_success_and_separate_balance ... ok
+test send_email_validation_and_header_injection ... ok
+test send_sms_charges_per_segment ... ok
+test send_sms_validation ... ok
+test sql_injection_text_is_stored_harmlessly ... ok
+test send_sms_without_enough_credits_changes_nothing ... ok
+test single_person_resolution_when_two_person_rule_is_off ... ok
+test staff_can_only_resolve_payments_in_review ... ok
+test staff_login_rejects_bad_credentials_identically ... ok
+test staff_login_is_locked_after_repeated_failures ... ok
+test staff_me_logout_and_password_change ... ok
+test staff_can_set_a_company_send_rate ... ok
+test staff_two_factor_login ... ok
+test suspend_and_reactivate_company ... ok
+test staff_rank_rules ... ok
+test temporary_failures_are_retried_then_refunded ... ok
+test tokens_only_work_on_their_own_side ... ok
+test temporary_passwords_must_be_changed_first ... ok
+test top_up_rules ... ok
+test throttled_sends_retry_without_using_attempts ... ok
+test two_factor_secrets_are_encrypted_at_rest ... ok
+test uncertain_sends_are_retried_under_resend_then_marked_unknown ... ok
+test uncertain_sends_follow_the_lease_policy ... ok
+test transactions_and_notifications_lists ... ok
+test unknown_fields_malformed_json_and_bad_ids_are_rejected ... ok
+test user_login_logout_and_password_change ... ok
+test worker_sends_queued_messages ... ok
+test user_management_rank_rules ... ok
+test wrong_keys_lock_out_the_caller ... ok
+
+test result: ok. 77 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 60.43s
+

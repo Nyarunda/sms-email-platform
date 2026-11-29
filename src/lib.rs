@@ -1,0 +1,105 @@
+//! The platform as a library.
+//!
+//! `main.rs` is tiny: it reads settings and starts things. Everything else
+//! lives here, so the automated tests in `/tests` can build the exact same app
+//! and call it without starting a real server.
+//!
+//! Read the files in this order to understand the project:
+//!   models.rs -> error.rs -> auth.rs -> security.rs -> credits.rs
+//!   -> routes/messages.rs -> worker.rs -> providers.rs -> alerts.rs
+
+pub mod alerts;
+pub mod audit;
+pub mod auth;
+pub mod config;
+pub mod credits;
+pub mod error;
+pub mod models;
+pub mod mpesa;
+pub mod pacer;
+pub mod passwords;
+pub mod permissions;
+pub mod providers;
+pub mod routes;
+pub mod secrets;
+pub mod security;
+pub mod sms_segments;
+pub mod totp;
+pub mod validation;
+pub mod worker;
+
+use std::sync::Arc;
+
+use sqlx::PgPool;
+
+use crate::config::Config;
+use crate::mpesa::MpesaGateway;
+use crate::pacer::Pacer;
+use crate::providers::{EmailProvider, SmsProvider};
+use crate::secrets::SecretBox;
+use crate::security::SecurityState;
+
+/// `AppState` is the bag of shared things every request handler and worker needs.
+///
+/// `#[derive(Clone)]` lets us copy it cheaply: `PgPool` and `Arc` are just
+/// pointers to the same underlying object, so cloning does NOT duplicate the
+/// database connections, providers or rate-limit counters.
+#[derive(Clone)]
+pub struct AppState {
+    pub db: PgPool,
+    pub config: Arc<Config>,
+    pub sms: Arc<SmsProvider>,
+    pub email: Arc<EmailProvider>,
+    pub security: Arc<SecurityState>,
+    /// How we take M-Pesa payments (or a simulator in development and tests).
+    pub mpesa: Arc<MpesaGateway>,
+    /// Encrypts and decrypts secrets stored in the database (2FA secrets).
+    pub secrets: Arc<SecretBox>,
+    /// Keep sends under each provider's rate limit (shared by all workers
+    /// on this server). See pacer.rs.
+    pub sms_pacer: Arc<Pacer>,
+    pub email_pacer: Arc<Pacer>,
+}
+
+impl AppState {
+    /// Builds the state with the providers chosen in the config.
+    /// (`async` because connecting to Amazon SES loads AWS credentials.)
+    pub async fn new(db: PgPool, config: Config) -> Self {
+        let sms = SmsProvider::from_config(&config);
+        let email = EmailProvider::from_config(&config).await;
+        Self::with_providers(db, config, sms, email)
+    }
+
+    /// Replaces the M-Pesa gateway (tests use this to simulate outcomes).
+    pub fn with_mpesa(mut self, mpesa: MpesaGateway) -> Self {
+        self.mpesa = Arc::new(mpesa);
+        self
+    }
+
+    /// Builds the state with specific providers (tests use this to simulate failures).
+    pub fn with_providers(
+        db: PgPool,
+        config: Config,
+        sms: SmsProvider,
+        email: EmailProvider,
+    ) -> Self {
+        AppState {
+            db,
+            security: Arc::new(SecurityState::from_config(&config)),
+            mpesa: Arc::new(MpesaGateway::from_config(&config)),
+            // The key was checked by Config::validate, so this can't fail at runtime.
+            secrets: Arc::new(
+                SecretBox::new(
+                    &config.secrets_encryption_key,
+                    &config.secrets_previous_keys,
+                )
+                .expect("SECRETS_ENCRYPTION_KEY(_PREVIOUS) were validated"),
+            ),
+            sms: Arc::new(sms),
+            email: Arc::new(email),
+            sms_pacer: Arc::new(Pacer::new(config.sms_rate_per_second)),
+            email_pacer: Arc::new(Pacer::new(config.email_rate_per_second)),
+            config: Arc::new(config),
+        }
+    }
+}
