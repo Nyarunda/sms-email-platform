@@ -11,6 +11,8 @@ pub struct Config {
     pub bind_address: String,
     /// Admin API. Defaults to 127.0.0.1 so it is NOT reachable from the internet.
     pub admin_bind_address: String,
+    /// SMPP server address, e.g. 0.0.0.0:2775. Empty = SMPP off.
+    pub smpp_bind_address: String,
     pub db_max_connections: u32,
 
     /// First-run only: if there are NO staff accounts yet, an owner is
@@ -137,6 +139,7 @@ impl Config {
             database_url: required("DATABASE_URL")?,
             bind_address: optional("BIND_ADDRESS", "0.0.0.0:8080"),
             admin_bind_address: optional("ADMIN_BIND_ADDRESS", "127.0.0.1:8081"),
+            smpp_bind_address: optional("SMPP_BIND_ADDRESS", ""),
             bootstrap_owner_email: std::env::var("BOOTSTRAP_OWNER_EMAIL").ok(),
             bootstrap_owner_password: std::env::var("BOOTSTRAP_OWNER_PASSWORD").ok(),
             db_max_connections: number("DB_MAX_CONNECTIONS", 30)?,
@@ -407,6 +410,7 @@ impl Config {
             database_url: String::new(),
             bind_address: "127.0.0.1:0".into(),
             admin_bind_address: "127.0.0.1:0".into(),
+            smpp_bind_address: String::new(),
             bootstrap_owner_email: None,
             bootstrap_owner_password: None,
             db_max_connections: 5,

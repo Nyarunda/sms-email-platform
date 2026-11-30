@@ -8733,3 +8733,316 @@ async fn premium_services_charge_the_person_and_share_revenue(pool: PgPool) {
         .await;
     assert_eq!(revenue.body["gross_cents"], 1500);
 }
+
+// ===========================================================================
+// 34. SMPP
+// ===========================================================================
+
+mod smpp_client {
+    use sms_email_platform::smpp::pdu;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    pub struct Client {
+        pub stream: TcpStream,
+        sequence: u32,
+    }
+
+    impl Client {
+        pub async fn connect(address: std::net::SocketAddr) -> Client {
+            Client {
+                stream: TcpStream::connect(address).await.unwrap(),
+                sequence: 0,
+            }
+        }
+
+        pub async fn send(&mut self, command: u32, body: &[u8]) -> u32 {
+            self.sequence += 1;
+            self.stream
+                .write_all(&pdu::encode(command, 0, self.sequence, body))
+                .await
+                .unwrap();
+            self.sequence
+        }
+
+        pub async fn answer(&mut self, command: u32, sequence: u32) {
+            self.stream
+                .write_all(&pdu::encode(command, 0, sequence, &[]))
+                .await
+                .unwrap();
+        }
+
+        /// The next PDU (None = connection closed). Fails the test after 10 s.
+        pub async fn read(&mut self) -> Option<(pdu::Header, Vec<u8>)> {
+            let read = async {
+                let mut head = [0u8; 16];
+                self.stream.read_exact(&mut head).await.ok()?;
+                let header = pdu::Header::parse(&head);
+                let mut body = vec![0u8; header.length as usize - 16];
+                self.stream.read_exact(&mut body).await.ok()?;
+                Some((header, body))
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(10), read)
+                .await
+                .expect("no SMPP reply within 10 seconds")
+        }
+
+        /// Sends and returns the response's (status, body).
+        pub async fn call(&mut self, command: u32, body: &[u8]) -> (u32, Vec<u8>) {
+            let sequence = self.send(command, body).await;
+            let (header, body) = self.read().await.expect("connection closed");
+            assert_eq!(header.command_id, command | pdu::command::RESPONSE);
+            assert_eq!(header.sequence, sequence);
+            (header.status, body)
+        }
+    }
+
+    pub fn bind(system_id: &str, password: &str) -> Vec<u8> {
+        pdu::bind_body(&pdu::Bind {
+            system_id: system_id.into(),
+            password: password.into(),
+            system_type: String::new(),
+            interface_version: 0x34,
+        })
+    }
+
+    pub fn submit(
+        source: &str,
+        destination: &str,
+        message: &[u8],
+        esm_class: u8,
+        receipt: bool,
+    ) -> Vec<u8> {
+        pdu::submit_body(
+            &pdu::Submit {
+                source_ton: 5,
+                source: source.into(),
+                dest_ton: 1,
+                destination: destination.into(),
+                esm_class,
+                registered_delivery: u8::from(receipt),
+                data_coding: 3,
+                message: message.to_vec(),
+            },
+            &[],
+        )
+    }
+
+    /// The C-string at the start of a response body (message_id / system_id).
+    pub fn cstring(body: &[u8]) -> String {
+        let end = body.iter().position(|b| *b == 0).unwrap_or(body.len());
+        String::from_utf8_lossy(&body[..end]).into_owned()
+    }
+}
+
+#[sqlx::test]
+async fn smpp_clients_bind_submit_and_get_receipts(pool: PgPool) {
+    use smpp_client::{bind, cstring, submit, Client};
+    use sms_email_platform::smpp::pdu::{self, command, status};
+
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+
+    // Accounts are managed by people, not API keys; the password shows once.
+    let r = app
+        .public(
+            "POST",
+            "/v1/smpp-accounts",
+            Some(&company.key),
+            Some(json!({ "system_id": "acme1" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = app
+        .public(
+            "POST",
+            "/v1/smpp-accounts",
+            Some(&company.owner),
+            Some(json!({ "system_id": "a b" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = app
+        .public(
+            "POST",
+            "/v1/smpp-accounts",
+            Some(&company.owner),
+            Some(json!({ "system_id": "acme1" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let password = r.body["password"].as_str().unwrap().to_string();
+    let account_id = r.body["id"].as_str().unwrap().to_string();
+    assert_eq!(password.len(), 8);
+    let list = app
+        .public("GET", "/v1/smpp-accounts", Some(&company.owner), None)
+        .await;
+    assert!(!list.body.to_string().contains(&password));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let server = tokio::spawn(sms_email_platform::smpp::serve(
+        listener,
+        app.state.clone(),
+        stop_rx,
+    ));
+
+    // Wrong password: refused and disconnected.
+    let mut bad = Client::connect(address).await;
+    let (st, _) = bad
+        .call(command::BIND_TRANSCEIVER, &bind("acme1", "wrongpw1"))
+        .await;
+    assert_eq!(st, status::BIND_FAILED);
+    assert!(bad.read().await.is_none(), "closed after a failed bind");
+    // Submitting before binding isn't allowed.
+    let mut early = Client::connect(address).await;
+    let (st, _) = early
+        .call(
+            command::SUBMIT_SM,
+            &submit("", "254712000001", b"hi", 0, false),
+        )
+        .await;
+    assert_eq!(st, status::INCORRECT_BIND_STATUS);
+
+    let mut c = Client::connect(address).await;
+    let (st, body) = c
+        .call(command::BIND_TRANSCEIVER, &bind("acme1", &password))
+        .await;
+    assert_eq!((st, cstring(&body)), (status::OK, "STEMIC".to_string()));
+    let (st, _) = c
+        .call(command::BIND_TRANSCEIVER, &bind("acme1", &password))
+        .await;
+    assert_eq!(st, status::ALREADY_BOUND);
+    assert_eq!(c.call(command::ENQUIRE_LINK, &[]).await.0, status::OK);
+
+    // No credits yet.
+    let (st, _) = c
+        .call(
+            command::SUBMIT_SM,
+            &submit("", "254712000001", b"Hello", 0, true),
+        )
+        .await;
+    assert_eq!(st, status::SUBMIT_FAILED);
+    app.top_up(&company.id, "sms", 10).await;
+    let (st, body) = c
+        .call(
+            command::SUBMIT_SM,
+            &submit("", "254712000001", b"Hello", 0, true),
+        )
+        .await;
+    assert_eq!(st, status::OK);
+    let message_id: i64 = cstring(&body).parse().expect("numeric message id");
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 9);
+    let (recipient, account): (String, Option<Uuid>) =
+        sqlx::query_as("SELECT recipient, smpp_account_id FROM messages WHERE id = $1")
+            .bind(message_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(recipient, "+254712000001");
+    assert_eq!(account.map(|a| a.to_string()), Some(account_id.clone()));
+
+    // Bad sender and bad destination.
+    let (st, _) = c
+        .call(
+            command::SUBMIT_SM,
+            &submit("NOTMINE", "254712000001", b"x", 0, false),
+        )
+        .await;
+    assert_eq!(st, status::INVALID_SOURCE);
+    let (st, _) = c
+        .call(command::SUBMIT_SM, &submit("", "abc", b"x", 0, false))
+        .await;
+    assert_eq!(st, status::INVALID_DESTINATION);
+    // data_sm isn't supported: answered with generic_nack.
+    let sequence = c.send(0x0000_0103, &[]).await;
+    let (header, _) = c.read().await.unwrap();
+    assert_eq!(
+        (header.command_id, header.status, header.sequence),
+        (command::GENERIC_NACK, status::INVALID_COMMAND_ID, sequence)
+    );
+
+    // A long message in two UDH parts becomes one message.
+    let part1 = [&[0x05u8, 0x00, 0x03, 0x07, 0x02, 0x01][..], b"Hello, "].concat();
+    let part2 = [&[0x05u8, 0x00, 0x03, 0x07, 0x02, 0x02][..], b"world"].concat();
+    let (st, first) = c
+        .call(
+            command::SUBMIT_SM,
+            &submit("", "254712000002", &part1, 0x40, false),
+        )
+        .await;
+    assert_eq!(st, status::OK);
+    assert!(cstring(&first).starts_with("part-"));
+    let (st, last) = c
+        .call(
+            command::SUBMIT_SM,
+            &submit("", "254712000002", &part2, 0x40, false),
+        )
+        .await;
+    assert_eq!(st, status::OK);
+    let joined: String = sqlx::query_scalar(
+        "SELECT b.body FROM messages m JOIN batches b ON b.id = m.batch_id WHERE m.id = $1",
+    )
+    .bind(cstring(&last).parse::<i64>().unwrap())
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(joined, "Hello, world");
+
+    // Sent, then delivered: a receipt arrives as deliver_sm.
+    worker::run_once(&app.state, Channel::Sms).await.unwrap();
+    sqlx::query(
+        "UPDATE messages SET delivery_status = 'delivered', delivered_at = now() WHERE id = $1",
+    )
+    .bind(message_id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let (header, body) = c.read().await.expect("a receipt");
+    assert_eq!(header.command_id, command::DELIVER_SM);
+    let receipt = pdu::parse_submit(&body).unwrap();
+    assert_eq!(receipt.esm_class, 0x04);
+    assert_eq!(receipt.source, "254712000001");
+    let text = String::from_utf8(receipt.message).unwrap();
+    assert!(text.starts_with(&format!("id:{message_id} ")), "{text}");
+    assert!(text.contains("stat:DELIVRD"), "{text}");
+    c.answer(command::DELIVER_SM | command::RESPONSE, header.sequence)
+        .await;
+    let mut acknowledged = false;
+    for _ in 0..50 {
+        if app
+            .count("SELECT COUNT(*) FROM messages WHERE smpp_dlr_sent_at IS NOT NULL")
+            .await
+            == 1
+        {
+            acknowledged = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(acknowledged, "the acknowledged receipt is recorded");
+
+    // Switching the account off ends new binds.
+    let r = app
+        .public(
+            "PATCH",
+            &format!("/v1/smpp-accounts/{account_id}"),
+            Some(&company.owner),
+            Some(json!({ "is_active": false })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let mut late = Client::connect(address).await;
+    assert_eq!(
+        late.call(command::BIND_TRANSMITTER, &bind("acme1", &password))
+            .await
+            .0,
+        status::BIND_FAILED
+    );
+
+    assert_eq!(c.call(command::UNBIND, &[]).await.0, status::OK);
+    assert!(c.read().await.is_none());
+    stop_tx.send(true).unwrap();
+    server.await.unwrap();
+}

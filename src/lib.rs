@@ -29,6 +29,7 @@ pub mod scheduler;
 pub mod secrets;
 pub mod security;
 pub mod sending;
+pub mod smpp;
 pub mod sms_segments;
 pub mod templating;
 pub mod timestamp;

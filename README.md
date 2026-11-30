@@ -567,6 +567,26 @@ are skipped by the router). `GET /v1/premium/revenue?month=2026-11` (company) an
 `GET /admin/premium-revenue` show sent, delivered, what people paid for delivered messages
 and the company's share, using the price at the time each batch was sent.
 
+## 6k. SMPP
+
+For companies whose software speaks SMPP 3.4. Set `SMPP_BIND_ADDRESS=0.0.0.0:2775` and put
+TLS (stunnel, HAProxy) or a VPN in front: SMPP is plain text and 3.4 passwords are at most
+8 characters. A company creates logins like API keys (people with `api_keys:manage`):
+
+```
+POST  /v1/smpp-accounts {"system_id": "acme1", "allowed_ips": ["203.0.113.7"], "throughput_per_second": 50}
+      -> {"system_id": "acme1", "password": "k3Nf8pQz"}      (shown once)
+PATCH /v1/smpp-accounts/{id} {"is_active": false}            POST /v1/smpp-accounts/{id}/reset-password
+```
+
+Supported: bind_transmitter/receiver/transceiver, submit_sm (charged and queued like
+`POST /v1/sms`, with the same sender ID rules; long messages via `message_payload` or UDH
+parts), delivery receipts as `deliver_sm` for `registered_delivery` messages (resent after a
+minute until acknowledged), enquire_link, unbind. Limits: bind attempts per address (5
+failures per 15 minutes), binds per account, messages per second (`ESME_RTHROTTLED`), 30 s to
+bind and 90 s idle. Deactivating an account or resetting its password ends its sessions
+within 30 s. Not supported: data_sm, query_sm, replace_sm, cancel_sm, inbound SMS over SMPP.
+
 ## 7. Selling credits with M-Pesa
 
 Companies buy credits themselves (`POST /v1/topups/mpesa`): they get the M-Pesa PIN

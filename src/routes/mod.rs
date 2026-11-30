@@ -26,6 +26,7 @@ pub(crate) mod providers;
 mod send;
 pub mod sender_ids;
 mod signup;
+pub mod smpp_accounts;
 pub mod staff;
 mod stats;
 mod templates;
@@ -132,6 +133,16 @@ pub fn public_router(state: AppState) -> Router {
         .route(
             "/webhooks/africastalking-inbound/{secret}",
             post(two_way::africastalking_inbound),
+        )
+        // ---- SMPP logins ----
+        .route(
+            "/v1/smpp-accounts",
+            get(smpp_accounts::list).post(smpp_accounts::create),
+        )
+        .route("/v1/smpp-accounts/{id}", patch(smpp_accounts::update))
+        .route(
+            "/v1/smpp-accounts/{id}/reset-password",
+            post(smpp_accounts::reset_password),
         )
         // ---- Premium-rate SMS ----
         .route("/v1/premium/services", get(premium::list))
