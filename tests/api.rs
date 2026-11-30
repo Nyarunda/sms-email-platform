@@ -7688,7 +7688,7 @@ async fn whatsapp_templates_sending_statuses_and_replies(pool: PgPool) {
         "utility: 1 credit each"
     );
     let personal: String =
-        sqlx::query_scalar("SELECT body FROM messages WHERE recipient = '+254712000002'")
+        sqlx::query_scalar("SELECT body_override FROM messages WHERE recipient = '+254712000002'")
             .fetch_one(&app.state.db)
             .await
             .unwrap();
