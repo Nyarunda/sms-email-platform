@@ -43,7 +43,7 @@ async function remove(template: Template) {
 
 <template>
   <PageHeader title="Templates" description="Messages you send often, with {{placeholders}} filled from each contact.">
-    <template #actions><Button @click="start(null)"><Plus /> New template</Button></template>
+    <template #actions><Button size="sm" @click="start(null)"><Plus /> New template</Button></template>
   </PageHeader>
 
   <DataTable

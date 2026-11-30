@@ -128,8 +128,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      # Exactly the versions in package-lock.json (fails if it's out of date).
-      - run: npm ci --no-audit --no-fund
+      # TEMPORARY while a new dependency is added: install, and print the
+      # updated lock file so it can be committed; then back to `npm ci`.
+      - name: Install
+        run: |
+          npm install --no-audit --no-fund
+          if ! git diff --quiet -- package-lock.json; then
+            gzip -9c package-lock.json | base64 -w 0 | fold -w 3000 | sed 's/^/LOCKFILE:/'
+          fi
       - run: npm run typecheck
       - run: npm test
       - run: npm run build

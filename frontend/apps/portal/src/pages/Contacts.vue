@@ -99,8 +99,8 @@ const columns: Column[] = [
 <template>
   <PageHeader title="Contacts" :description="`${formatNumber(contacts.data.value.total)} people you can message.`">
     <template #actions>
-      <Button variant="outline" @click="importing = true"><Upload /> Import CSV</Button>
-      <Button @click="adding = true"><Plus /> Add contact</Button>
+      <Button size="sm" variant="outline" @click="importing = true"><Upload /> Import CSV</Button>
+      <Button size="sm" @click="adding = true"><Plus /> Add contact</Button>
     </template>
   </PageHeader>
 

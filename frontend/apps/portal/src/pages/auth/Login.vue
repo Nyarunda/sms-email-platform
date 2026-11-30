@@ -34,19 +34,19 @@ async function submit() {
 </script>
 
 <template>
-  <AuthLayout title="Welcome back" description="Sign in to your Stemic account">
+  <AuthLayout panel-title="Hello again" panel-text="Sign in to continue" title="Sign in" description="Welcome back. Enter your email and password to get to your messages and credits.">
     <form class="grid gap-4" @submit.prevent="submit">
       <Alert v-if="error" variant="destructive">{{ error }}</Alert>
-      <FormField label="Email" for="email">
-        <Input id="email" v-model="email" type="email" autocomplete="username" required autofocus />
+      <FormField label="Email address" for="email">
+        <Input id="email" v-model="email" type="email" placeholder="you@example.com" autocomplete="username" required autofocus />
       </FormField>
       <FormField label="Password" for="password">
-        <Input id="password" v-model="password" type="password" autocomplete="current-password" required />
+        <Input id="password" v-model="password" type="password" placeholder="••••••••" autocomplete="current-password" required />
       </FormField>
       <Button type="submit" class="w-full" :loading="busy">Sign in</Button>
     </form>
     <template #footer>
-      New to Stemic? <RouterLink to="/signup" class="text-foreground underline underline-offset-4">Create an account</RouterLink>
+      New to Stemic? <RouterLink to="/signup" class="text-primary">Create an account</RouterLink>
     </template>
   </AuthLayout>
 </template>

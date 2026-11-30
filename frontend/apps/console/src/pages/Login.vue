@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Alert, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, FormField, Input, ThemeToggle } from '@stemic/ui'
+import { Alert, AuthLayout, Button, FormField, Input } from '@stemic/ui'
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useStaffSession } from '../stores/session'
@@ -28,24 +28,15 @@ async function submit() {
 </script>
 
 <template>
-  <div class="bg-muted/40 relative flex min-h-svh items-center justify-center p-6">
-    <div class="absolute top-4 right-4"><ThemeToggle /></div>
-    <Card class="w-full max-w-sm">
-      <CardHeader class="text-center">
-        <CardTitle class="text-xl">Stemic staff console</CardTitle>
-        <CardDescription>For Stemic staff only. Every action is logged.</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <form class="grid gap-4" @submit.prevent="submit">
-          <Alert v-if="error" variant="destructive">{{ error }}</Alert>
-          <FormField label="Email" for="email"><Input id="email" v-model="email" type="email" autocomplete="username" required autofocus /></FormField>
-          <FormField label="Password" for="password"><Input id="password" v-model="password" type="password" autocomplete="current-password" required /></FormField>
-          <FormField label="Authenticator code" for="code" hint="The 6 digits from your authenticator app, once two-factor login is on.">
-            <Input id="code" v-model="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" />
-          </FormField>
-          <Button type="submit" class="w-full" :loading="busy">Sign in</Button>
-        </form>
-      </CardContent>
-    </Card>
-  </div>
+  <AuthLayout panel-title="Stemic Console" panel-text="For Stemic staff only" title="Staff sign in" description="Every action in the console is logged.">
+    <form class="grid gap-4" @submit.prevent="submit">
+      <Alert v-if="error" variant="destructive">{{ error }}</Alert>
+      <FormField label="Email address" for="email"><Input id="email" v-model="email" type="email" placeholder="you@stemic.co.ke" autocomplete="username" required autofocus /></FormField>
+      <FormField label="Password" for="password"><Input id="password" v-model="password" type="password" placeholder="••••••••" autocomplete="current-password" required /></FormField>
+      <FormField label="Authenticator code" for="code" hint="The 6 digits from your authenticator app, once two-factor login is on.">
+        <Input id="code" v-model="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" />
+      </FormField>
+      <Button type="submit" class="w-full" :loading="busy">Sign in</Button>
+    </form>
+  </AuthLayout>
 </template>

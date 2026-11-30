@@ -37,7 +37,7 @@ async function remove(group: Group) {
 
 <template>
   <PageHeader title="Groups" description="Lists of contacts you send to together.">
-    <template #actions><Button @click="start(null)"><Plus /> New group</Button></template>
+    <template #actions><Button size="sm" @click="start(null)"><Plus /> New group</Button></template>
   </PageHeader>
 
   <DataTable

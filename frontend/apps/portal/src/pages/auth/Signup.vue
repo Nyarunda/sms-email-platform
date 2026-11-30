@@ -36,7 +36,7 @@ async function resend() {
 </script>
 
 <template>
-  <AuthLayout
+  <AuthLayout panel-title="Welcome" panel-text="Start sending in minutes"
     :title="sent ? 'Check your email' : 'Create your account'"
     :description="sent ? undefined : 'Send SMS and email in minutes. Free credits to start.'"
   >
@@ -63,7 +63,7 @@ async function resend() {
       <Button type="submit" class="w-full" :loading="busy">Create account</Button>
     </form>
     <template #footer>
-      Already have an account? <RouterLink to="/login" class="text-foreground underline underline-offset-4">Sign in</RouterLink>
+      Already have an account? <RouterLink to="/login" class="text-primary">Sign in</RouterLink>
     </template>
   </AuthLayout>
 </template>

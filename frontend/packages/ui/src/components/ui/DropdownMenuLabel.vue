@@ -6,5 +6,5 @@ const props = defineProps<{ class?: string }>()
 </script>
 
 <template>
-  <DropdownMenuLabel :class="cn('px-2 py-1.5 text-sm font-medium', props.class)"><slot /></DropdownMenuLabel>
+  <DropdownMenuLabel :class="cn('text-muted-foreground px-1.5 py-1 text-xs font-medium', props.class)"><slot /></DropdownMenuLabel>
 </template>
