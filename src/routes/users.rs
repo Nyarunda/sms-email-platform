@@ -42,8 +42,9 @@ pub async fn login(
     let email_key = format!("user-login:{email}");
     check_login_allowed(&state, &ip, &email_key)?;
 
-    let row: Option<(Uuid, Uuid, String, bool)> = sqlx::query_as(
-        "SELECT id, client_id, password_hash, is_active FROM client_users WHERE lower(email) = $1",
+    let row: Option<(Uuid, Uuid, String, bool, bool)> = sqlx::query_as(
+        "SELECT id, client_id, password_hash, is_active, email_verified_at IS NOT NULL
+         FROM client_users WHERE lower(email) = $1",
     )
     .bind(&email)
     .fetch_optional(&state.db)
@@ -51,13 +52,20 @@ pub async fn login(
 
     // Same slow check whether or not the email exists (no timing leak).
     let stored_hash = match &row {
-        Some((_, _, hash, _)) => hash.clone(),
+        Some((_, _, hash, _, _)) => hash.clone(),
         None => dummy_hash().await,
     };
     let password_ok = verify_password(req.password, stored_hash).await;
 
     match row {
-        Some((user_id, client_id, _, true)) if password_ok => {
+        // Right password, but the sign-up email link wasn't clicked yet.
+        // (Only said AFTER the password checked out, so it reveals nothing
+        // to someone guessing.)
+        Some((_, _, _, true, false)) if password_ok => Err(AppError::Forbidden(
+            "verify your email address first: click the link we sent (or POST /v1/signup/resend)"
+                .into(),
+        )),
+        Some((user_id, client_id, _, true, true)) if password_ok => {
             let (token, expires_at) = create_user_session(&state.db, user_id).await?;
             audit::record(
                 &state.db,
@@ -208,8 +216,9 @@ pub async fn insert_client_user(
 
     let mut tx = db.begin().await?;
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO client_users (client_id, email, name, password_hash, role, must_change_password)
-         VALUES ($1, $2, $3, $4, $5, TRUE) RETURNING id",
+        // Invited by a trusted person, so the email counts as verified.
+        "INSERT INTO client_users (client_id, email, name, password_hash, role, must_change_password, email_verified_at)
+         VALUES ($1, $2, $3, $4, $5, TRUE, now()) RETURNING id",
     )
     .bind(client_id)
     .bind(&email)

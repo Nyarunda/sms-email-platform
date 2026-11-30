@@ -61,6 +61,11 @@ pub struct Config {
     /// IP addresses (Safaricom publishes its list). Empty = any address; the
     /// secret in the URL still protects them.
     pub mpesa_callback_allowed_ips: Vec<String>,
+    /// Companies may sign up by themselves (POST /v1/signup).
+    pub self_signup: bool,
+    /// Free credits a self-signed-up company gets once it verifies its email.
+    pub signup_free_sms_credits: i64,
+    pub signup_free_email_credits: i64,
     pub mpesa_account_reference: String,
     /// Price of one credit in Kenyan cents (80 = KES 0.80).
     pub sms_price_cents: i64,
@@ -149,6 +154,9 @@ impl Config {
             mpesa_transaction_type: optional("MPESA_TRANSACTION_TYPE", "CustomerPayBillOnline"),
             public_base_url: optional("PUBLIC_BASE_URL", ""),
             mpesa_callback_secret: optional("MPESA_CALLBACK_SECRET", ""),
+            self_signup: optional("SELF_SIGNUP", "true") != "false",
+            signup_free_sms_credits: number_or_zero("SIGNUP_FREE_SMS_CREDITS", 0)? as i64,
+            signup_free_email_credits: number_or_zero("SIGNUP_FREE_EMAIL_CREDITS", 0)? as i64,
             mpesa_callback_allowed_ips: optional("MPESA_CALLBACK_ALLOWED_IPS", "")
                 .split(',')
                 .map(|ip| ip.trim().to_string())
@@ -400,6 +408,9 @@ impl Config {
             mpesa_transaction_type: "CustomerPayBillOnline".into(),
             public_base_url: "https://example.test".into(),
             mpesa_callback_allowed_ips: Vec::new(),
+            self_signup: true,
+            signup_free_sms_credits: 0,
+            signup_free_email_credits: 0,
             mpesa_callback_secret: "test-callback-secret-0123456789abcdef".into(),
             mpesa_account_reference: "TOPUP".into(),
             sms_price_cents: 80,
