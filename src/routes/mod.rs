@@ -16,6 +16,7 @@ mod delivery;
 mod email_domains;
 pub mod invoices;
 mod messages;
+pub mod otp;
 pub mod payments;
 mod pricing;
 pub(crate) mod providers;
@@ -26,6 +27,7 @@ pub mod staff;
 mod stats;
 mod templates;
 pub mod topups;
+pub mod two_way;
 mod users;
 mod webhooks;
 
@@ -106,6 +108,20 @@ pub fn public_router(state: AppState) -> Router {
         )
         .route("/v1/email-domains/{id}", delete(email_domains::remove))
         .route("/v1/email-domains/{id}/check", post(email_domains::check))
+        // ---- Two-way SMS, keywords, one-time codes ----
+        .route("/v1/inbound", get(two_way::list_inbound))
+        .route("/v1/inbound-numbers", get(two_way::list_numbers))
+        .route(
+            "/v1/keywords",
+            get(two_way::list_keywords).post(two_way::create_keyword),
+        )
+        .route("/v1/keywords/{id}", delete(two_way::delete_keyword))
+        .route("/v1/otp/send", post(otp::send_otp))
+        .route("/v1/otp/verify", post(otp::verify_otp))
+        .route(
+            "/webhooks/africastalking-inbound/{secret}",
+            post(two_way::africastalking_inbound),
+        )
         .route("/v1/invoices", get(invoices::list_invoices))
         .route("/v1/invoices/{id}", get(invoices::get_invoice))
         .route("/v1/pricing", get(pricing::price_list))
@@ -271,6 +287,11 @@ pub fn admin_router(state: AppState) -> Router {
         .route(
             "/admin/providers/{id}/register-ipn",
             post(providers::register_ipn),
+        )
+        // ---- Inbound numbers (shortcodes and long numbers we rent) ----
+        .route(
+            "/admin/inbound-numbers",
+            get(two_way::admin_list_numbers).post(two_way::admin_set_number),
         )
         // ---- Postpaid billing ----
         .route("/admin/clients/{id}/billing", put(invoices::set_billing))

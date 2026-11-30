@@ -461,6 +461,27 @@ goes from the platform's `EMAIL_FROM`. A domain belongs to one company on the
 platform. Domains are registered with the first working Amazon SES account
 (provider accounts) or the SES fallback; a backup SES account needs them too.
 
+## 6f. Two-way SMS, keywords and one-time codes
+
+**Numbers.** Staff add the shortcodes and long numbers rented from Africa's Talking:
+`POST /admin/inbound-numbers {"number": "22384", "kind": "shortcode"}` (shared) or with
+`"client_id"` (dedicated to one company). In the Africa's Talking dashboard, set the
+incoming-messages callback to `https://<your api>/webhooks/africastalking-inbound/<DELIVERY_WEBHOOK_SECRET>`.
+
+**Keywords.** On a shared shortcode a company claims a keyword:
+`POST /v1/keywords {"number": "22384", "keyword": "ACME", "auto_reply": "Thanks!",
+"subscribe_group_id": "<group>"}`. "ACME ..." texts then reach that company, subscribe
+the sender to the group and get the auto-reply (charged like any SMS). "STOP ACME" (or
+just STOP on a dedicated number) opts the sender out: sends to them are skipped. Inbound
+messages are in `GET /v1/inbound` and arrive as `message.received` webhooks. The
+keyword list shows message counts (votes, entries, sign-ups).
+
+**One-time codes.** `POST /v1/otp/send {"channel": "sms", "to": "+2547..."}` returns an
+`otp_id`; the code goes out ahead of bulk traffic. `POST /v1/otp/verify {"otp_id": "...",
+"code": "123456"}` answers `{"valid": true}` once. Codes expire (default 5 minutes), die
+after 5 wrong guesses, are stored only as hashes, and a destination gets at most 5
+codes per 15 minutes.
+
 ## 7. Selling credits with M-Pesa
 
 Companies buy credits themselves (`POST /v1/topups/mpesa`): they get the M-Pesa PIN

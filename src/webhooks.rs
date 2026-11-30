@@ -40,13 +40,15 @@ use crate::worker::sleep_or_stop;
 use crate::AppState;
 
 /// Events a customer can subscribe to.
-pub const EVENTS: [&str; 6] = [
+pub const EVENTS: [&str; 7] = [
     "message.sent",
     "message.failed",
     "message.delivered",
     "message.undelivered",
     "message.bounced",
     "message.complained",
+    // Someone texted the company (two-way SMS).
+    "message.received",
 ];
 
 const MAX_ATTEMPTS: i32 = 10;
@@ -83,6 +85,32 @@ pub async fn enqueue_message_events<'e>(
     )
     .bind(message_ids)
     .bind(event)
+    .execute(db)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// Queues a "message.received" event for an inbound SMS.
+pub async fn enqueue_inbound_event<'e>(
+    db: impl PgExecutor<'e>,
+    inbound_id: i64,
+) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query(
+        "INSERT INTO webhook_deliveries (endpoint_id, client_id, event, payload)
+         SELECT e.id, i.client_id, 'message.received', jsonb_build_object(
+                    'inbound_id', i.id,
+                    'from', i.from_number,
+                    'to', i.number,
+                    'text', i.text,
+                    'keyword', k.keyword,
+                    'action', i.action,
+                    'occurred_at', to_char(i.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'))
+         FROM inbound_messages i
+         JOIN webhook_endpoints e ON e.client_id = i.client_id
+         LEFT JOIN keywords k ON k.id = i.keyword_id
+         WHERE i.id = $1 AND e.is_active AND 'message.received' = ANY(e.events)",
+    )
+    .bind(inbound_id)
     .execute(db)
     .await?;
     Ok(result.rows_affected())

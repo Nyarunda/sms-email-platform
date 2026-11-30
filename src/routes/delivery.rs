@@ -39,7 +39,7 @@ use crate::webhooks::enqueue_message_events;
 use crate::AppState;
 
 /// 404 unless the secret is configured and matches.
-fn check_secret(state: &AppState, given: &str) -> Result<(), AppError> {
+pub(crate) fn check_secret(state: &AppState, given: &str) -> Result<(), AppError> {
     let expected = &state.config.delivery_webhook_secret;
     if expected.is_empty() || !constant_time_eq(given.as_bytes(), expected.as_bytes()) {
         return Err(AppError::NotFound("not found".into()));
