@@ -77,6 +77,8 @@ pub struct Config {
     pub whatsapp_marketing_credits: i64,
     pub whatsapp_utility_credits: i64,
     pub whatsapp_authentication_credits: i64,
+    /// SMS credits charged per USSD session (Mobile Sasa-style per-session billing).
+    pub ussd_session_credits: i64,
     pub min_topup_kes: i64,
     pub max_topup_kes: i64,
     /// Settling a payment under review needs a second staff member's approval.
@@ -180,6 +182,7 @@ impl Config {
             whatsapp_marketing_credits: number("WHATSAPP_MARKETING_CREDITS", 5)?,
             whatsapp_utility_credits: number("WHATSAPP_UTILITY_CREDITS", 1)?,
             whatsapp_authentication_credits: number("WHATSAPP_AUTHENTICATION_CREDITS", 1)?,
+            ussd_session_credits: number_or_zero("USSD_SESSION_CREDITS", 1)? as i64,
             min_topup_kes: number("MIN_TOPUP_KES", 10)?,
             max_topup_kes: number("MAX_TOPUP_KES", 150_000)?,
             require_two_person_approval: optional("REQUIRE_TWO_PERSON_APPROVAL", "true") != "false",
@@ -437,6 +440,7 @@ impl Config {
             whatsapp_marketing_credits: 5,
             whatsapp_utility_credits: 1,
             whatsapp_authentication_credits: 1,
+            ussd_session_credits: 1,
             min_topup_kes: 10,
             max_topup_kes: 150_000,
             require_two_person_approval: true,

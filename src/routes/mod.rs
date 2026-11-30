@@ -14,6 +14,7 @@ mod api_keys;
 mod contacts;
 mod delivery;
 mod email_domains;
+pub mod flows;
 pub mod invoices;
 mod messages;
 pub mod otp;
@@ -122,6 +123,24 @@ pub fn public_router(state: AppState) -> Router {
         .route(
             "/webhooks/africastalking-inbound/{secret}",
             post(two_way::africastalking_inbound),
+        )
+        // ---- USSD menus and surveys ----
+        .route("/v1/flows", get(flows::list).post(flows::create))
+        .route(
+            "/v1/flows/{id}",
+            get(flows::get_one)
+                .patch(flows::update)
+                .delete(flows::delete),
+        )
+        .route("/v1/flows/{id}/simulate", post(flows::simulate))
+        .route("/v1/flows/{id}/send", post(flows::send_survey))
+        .route("/v1/flows/{id}/sessions", get(flows::sessions))
+        .route("/v1/flows/{id}/results", get(flows::results))
+        .route("/v1/ussd-codes", get(flows::list_codes))
+        .route("/v1/ussd-codes/assign", post(flows::assign_code))
+        .route(
+            "/webhooks/africastalking-ussd/{secret}",
+            post(flows::africastalking_ussd),
         )
         // ---- WhatsApp ----
         .route("/v1/whatsapp", post(whatsapp::send))
@@ -307,6 +326,10 @@ pub fn admin_router(state: AppState) -> Router {
         .route(
             "/admin/inbound-numbers",
             get(two_way::admin_list_numbers).post(two_way::admin_set_number),
+        )
+        .route(
+            "/admin/ussd-codes",
+            get(flows::admin_list_codes).post(flows::admin_set_code),
         )
         // ---- Postpaid billing ----
         .route("/admin/clients/{id}/billing", put(invoices::set_billing))

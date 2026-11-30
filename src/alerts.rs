@@ -38,6 +38,10 @@ pub async fn run(state: AppState, mut stop: watch::Receiver<bool>) {
         if let Err(err) = crate::routes::sender_ids::check_expiries(&state).await {
             error!("sender ID expiry check failed: {err:?}");
         }
+        // USSD sessions and SMS surveys nobody is answering any more.
+        if let Err(err) = crate::routes::flows::expire_sessions(&state).await {
+            error!("flow session expiry failed: {err:?}");
+        }
         // Postpaid: last month's invoices, and reminders for overdue ones.
         if let Err(err) = crate::routes::invoices::run_billing(&state).await {
             error!("invoice run failed: {err:?}");

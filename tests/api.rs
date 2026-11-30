@@ -43,7 +43,7 @@ use sms_email_platform::{alerts, routes, worker, AppState};
 
 const OWNER_EMAIL: &str = "owner@platform.test";
 const OWNER_PASSWORD: &str = "owner-passphrase-123";
-const ALL_KEY_SCOPES: [&str; 10] = [
+const ALL_KEY_SCOPES: [&str; 11] = [
     "account:read",
     "transactions:read",
     "notifications:read",
@@ -54,6 +54,7 @@ const ALL_KEY_SCOPES: [&str; 10] = [
     "contacts:manage",
     "templates:manage",
     "whatsapp:send",
+    "flows:manage",
 ];
 
 // ---------------------------------------------------------------------------
@@ -1117,7 +1118,7 @@ async fn me_shows_role_and_permissions(pool: PgPool) {
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.body["actor"]["type"], "user");
     assert_eq!(r.body["actor"]["role"], "owner");
-    assert_eq!(r.body["permissions"].as_array().unwrap().len(), 17);
+    assert_eq!(r.body["permissions"].as_array().unwrap().len(), 18);
 
     let r = app.public("GET", "/v1/me", Some(&company.key), None).await;
     assert_eq!(r.body["actor"]["type"], "api_key");
@@ -7488,7 +7489,7 @@ async fn one_time_codes_are_sent_checked_once_and_rate_limited(pool: PgPool) {
 }
 
 // ===========================================================================
-// 26. WhatsApp: templates, sending, Meta's webhook
+// 30. WhatsApp: templates, sending, Meta's webhook
 // ===========================================================================
 
 /// Signs a body the way Meta does (X-Hub-Signature-256).
@@ -7788,4 +7789,448 @@ async fn whatsapp_templates_sending_statuses_and_replies(pool: PgPool) {
         .await;
         assert_eq!(r.status, StatusCode::NOT_FOUND);
     }
+}
+
+// ===========================================================================
+// 31. USSD menus and surveys
+// ===========================================================================
+
+/// One request from Africa's Talking's USSD gateway; returns the plain-text reply.
+async fn ussd(app: &TestApp, session: &str, code: &str, phone: &str, text: &str) -> String {
+    let body = sms_email_platform::providers::form_encode(&[
+        ("sessionId", session),
+        ("serviceCode", code),
+        ("phoneNumber", phone),
+        ("text", text),
+        ("networkCode", "63902"),
+    ]);
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("/webhooks/africastalking-ussd/{DELIVERY_SECRET}"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(body))
+        .unwrap();
+    let r = send(&app.public, request).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert!(r.headers["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("text/plain"));
+    r.body.as_str().unwrap().to_string()
+}
+
+fn menu_flow() -> Value {
+    json!({ "start": "home", "nodes": {
+        "home": { "type": "menu", "text": "Acme", "save_as": "choice", "options": [
+            { "label": "Register", "next": "name", "value": "register" },
+            { "label": "Help", "next": "help" } ] },
+        "name": { "type": "input", "text": "Your name?", "save_as": "name", "next": "age" },
+        "age":  { "type": "input", "text": "Your age?", "save_as": "age", "kind": "number", "next": "done",
+                  "branches": [ { "when": { "op": "lt", "value": 18 }, "next": "young" } ] },
+        "young": { "type": "end", "text": "Sorry {{name}}, adults only." },
+        "done": { "type": "end", "text": "Welcome {{name}}!" },
+        "help": { "type": "end", "text": "Call 0700 000 000" } } })
+}
+
+#[sqlx::test]
+async fn ussd_menus_are_built_simulated_and_answered(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let other = app.create_company("Other").await;
+
+    // Broken definitions are explained.
+    let mut broken = menu_flow();
+    broken["nodes"]["home"]["options"][0]["next"] = json!("nowhere");
+    let r = app
+        .public(
+            "POST",
+            "/v1/flows",
+            Some(&company.key),
+            Some(json!({ "name": "Main", "kind": "ussd", "definition": broken })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.body.to_string().contains("nowhere"), "{:?}", r.body);
+
+    let r = app
+        .public(
+            "POST",
+            "/v1/flows",
+            Some(&company.key),
+            Some(json!({ "name": "Main", "kind": "ussd", "definition": menu_flow() })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.body["status"], "draft");
+    let flow_id = r.body["id"].as_str().unwrap().to_string();
+    let flow_uri = format!("/v1/flows/{flow_id}");
+
+    // The simulator walks it like a phone, without charging.
+    let sim = async |session: Option<Value>, input: Option<&str>| {
+        let mut body = json!({});
+        if let Some(s) = session {
+            body["session"] = s;
+        }
+        if let Some(i) = input {
+            body["input"] = json!(i);
+        }
+        let r = app
+            .public(
+                "POST",
+                &format!("{flow_uri}/simulate"),
+                Some(&company.key),
+                Some(body),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+        r.body
+    };
+    let s = sim(None, None).await;
+    assert_eq!(s["ussd"], "CON Acme\n1. Register\n2. Help");
+    let s = sim(Some(s["session"].clone()), Some("1")).await;
+    assert_eq!(s["text"], "Your name?");
+    let s = sim(Some(s["session"].clone()), Some("Jane")).await;
+    let s = sim(Some(s["session"].clone()), Some("12")).await;
+    assert_eq!(s["ussd"], "END Sorry Jane, adults only.");
+
+    // Staff give out the code; the company points it at the menu.
+    let r = app
+        .as_owner(
+            "POST",
+            "/admin/ussd-codes",
+            Some(json!({ "code": "384*12", "client_id": company.id })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = app
+        .as_owner(
+            "POST",
+            "/admin/ussd-codes",
+            Some(json!({ "code": "*384*12#", "client_id": company.id })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let assign = json!({ "code": "*384*12#", "flow_id": flow_id });
+    let r = app
+        .public(
+            "POST",
+            "/v1/ussd-codes/assign",
+            Some(&other.key),
+            Some(assign.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "not their flow or code");
+    let r = app
+        .public(
+            "POST",
+            "/v1/ussd-codes/assign",
+            Some(&company.key),
+            Some(assign),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let codes = app
+        .public("GET", "/v1/ussd-codes", Some(&company.key), None)
+        .await;
+    assert_eq!(codes.body[0]["flow_name"], "Main");
+
+    // Still a draft: callers are turned away.
+    assert_eq!(
+        ussd(&app, "S0", "*384*12#", "+254712000001", "").await,
+        "END This service is not available right now."
+    );
+    let r = app
+        .public(
+            "PATCH",
+            &flow_uri,
+            Some(&company.key),
+            Some(json!({ "status": "live" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+
+    // Live, but no SMS credits: each session costs one.
+    assert_eq!(
+        ussd(&app, "S1", "*384*12#", "+254712000001", "").await,
+        "END This service is not available right now."
+    );
+    app.top_up(&company.id, "sms", 5).await;
+    let phone = "+254712000001";
+    assert_eq!(
+        ussd(&app, "S2", "*384*12#", phone, "").await,
+        "CON Acme\n1. Register\n2. Help"
+    );
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 4);
+    assert!(ussd(&app, "S2", "*384*12#", phone, "9")
+        .await
+        .starts_with("CON Invalid choice."));
+    assert_eq!(
+        ussd(&app, "S2", "*384*12#", phone, "9*1").await,
+        "CON Your name?"
+    );
+    // A repeated request (same text) doesn't move things on twice.
+    assert_eq!(
+        ussd(&app, "S2", "*384*12#", phone, "9*1").await,
+        "CON Your name?"
+    );
+    assert_eq!(
+        ussd(&app, "S2", "*384*12#", phone, "9*1*Jane").await,
+        "CON Your age?"
+    );
+    assert_eq!(
+        ussd(&app, "S2", "*384*12#", phone, "9*1*Jane*30").await,
+        "END Welcome Jane!"
+    );
+    assert_eq!(
+        app.balance(&company.id, Channel::Sms).await,
+        4,
+        "charged once per session"
+    );
+    // Dialling straight through (*384*12*2#) gives all answers at once.
+    assert_eq!(
+        ussd(&app, "S3", "*384*12#", "+254712000002", "2").await,
+        "END Call 0700 000 000"
+    );
+    // Unknown codes.
+    assert_eq!(
+        ussd(&app, "S4", "*999#", phone, "").await,
+        "END This service is not available right now."
+    );
+
+    let results = app
+        .public(
+            "GET",
+            &format!("{flow_uri}/results"),
+            Some(&company.key),
+            None,
+        )
+        .await;
+    assert_eq!(results.body["completed"], 2, "{:?}", results.body);
+    assert_eq!(
+        results.body["answers"]["choice"]["top"][0],
+        json!({ "value": "Help", "count": 1 })
+    );
+    let sessions = app
+        .public(
+            "GET",
+            &format!("{flow_uri}/sessions?status=completed"),
+            Some(&company.key),
+            None,
+        )
+        .await;
+    assert_eq!(sessions.body.as_array().unwrap().len(), 2);
+    assert_eq!(
+        sessions.body[1]["answers"],
+        json!({ "choice": "register", "name": "Jane", "age": "30" })
+    );
+
+    // Abandoned sessions expire.
+    ussd(&app, "S5", "*384*12#", phone, "").await;
+    sqlx::query("UPDATE flow_sessions SET updated_at = now() - interval '10 minutes' WHERE provider_session_id = 'at:S5'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(routes::flows::expire_sessions(&app.state).await.unwrap(), 1);
+    assert_eq!(
+        ussd(&app, "S5", "*384*12#", phone, "1").await,
+        "END Session ended."
+    );
+
+    // Used flows can't be deleted; viewers can read but not build; others can't see it.
+    let r = app
+        .public("DELETE", &flow_uri, Some(&company.key), None)
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    let (_, viewer) = app.add_member(&company, "viewer").await;
+    assert_eq!(
+        app.public("GET", &flow_uri, Some(&viewer), None)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let r = app
+        .public(
+            "PATCH",
+            &flow_uri,
+            Some(&viewer),
+            Some(json!({ "status": "closed" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        app.public("GET", &flow_uri, Some(&other.key), None)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+
+    // Forged gateway calls.
+    let request = Request::builder()
+        .method("POST")
+        .uri("/webhooks/africastalking-ussd/guess")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(
+            "sessionId=x&serviceCode=*384*12%23&phoneNumber=%2B254700000000&text=",
+        ))
+        .unwrap();
+    assert_eq!(
+        send(&app.public, request).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test]
+async fn sms_surveys_follow_the_answers(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 100).await;
+    let r = app
+        .public(
+            "POST",
+            "/v1/webhooks",
+            Some(&company.owner),
+            Some(
+                json!({ "url": "https://hooks.example.com/stemic", "events": ["flow.completed"] }),
+            ),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let survey = json!({ "start": "q1", "nodes": {
+        "q1": { "type": "menu", "text": "Did you like our service?", "save_as": "liked", "options": [
+            { "label": "Yes", "next": "q2", "value": "yes" },
+            { "label": "No", "next": "why", "value": "no" } ] },
+        "q2": { "type": "input", "text": "Rate us 1-5", "save_as": "rating", "kind": "rating", "next": "end" },
+        "why": { "type": "input", "text": "What went wrong?", "save_as": "reason", "next": "end" },
+        "end": { "type": "end", "text": "Thank you!" } } });
+    let r = app
+        .public(
+            "POST",
+            "/v1/flows",
+            Some(&company.key),
+            Some(json!({ "name": "Feedback", "kind": "survey", "definition": survey })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let flow_uri = format!("/v1/flows/{}", r.body["id"].as_str().unwrap());
+    let send_survey = async |to: Vec<&str>, reply_to: &str| {
+        app.public(
+            "POST",
+            &format!("{flow_uri}/send"),
+            Some(&company.key),
+            Some(json!({ "to": to, "reply_to": reply_to })),
+        )
+        .await
+    };
+
+    // Must be live, and replies must reach the company.
+    assert_eq!(
+        send_survey(vec!["+254712000001"], "+254711000001")
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+    app.public(
+        "PATCH",
+        &flow_uri,
+        Some(&company.key),
+        Some(json!({ "status": "live" })),
+    )
+    .await;
+    assert_eq!(
+        send_survey(vec!["+254712000001"], "+254711000001")
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    app.as_owner(
+        "POST",
+        "/admin/inbound-numbers",
+        Some(json!({ "number": "+254711000001", "kind": "longcode", "client_id": company.id })),
+    )
+    .await;
+
+    let r = send_survey(vec!["+254712000001", "+254712000002"], "+254711000001").await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    assert_eq!(r.body["sessions"], 2);
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 98);
+    let first: String = sqlx::query_scalar("SELECT body FROM batches")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(first, "Did you like our service?\n1. Yes\n2. No");
+    // Already answering: not sent again.
+    let r = send_survey(vec!["+254712000001"], "+254711000001").await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+
+    // Replies move them along their own path.
+    let reply = async |from: &str, text: &str, id: &str| {
+        let r = inbound_sms(&app, DELIVERY_SECRET, "+254711000001", from, text, id).await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    };
+    let last_body = async |to: &str| -> String {
+        sqlx::query_scalar(
+            "SELECT b.body FROM messages m JOIN batches b ON b.id = m.batch_id
+             WHERE m.recipient = $1 ORDER BY m.id DESC LIMIT 1",
+        )
+        .bind(to)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap()
+    };
+    reply("+254712000001", "1", "in-1").await;
+    assert_eq!(last_body("+254712000001").await, "Rate us 1-5");
+    reply("+254712000001", "great", "in-2").await;
+    assert!(last_body("+254712000001")
+        .await
+        .starts_with("Please enter 1 to 5."));
+    reply("+254712000001", "5", "in-3").await;
+    assert_eq!(last_body("+254712000001").await, "Thank you!");
+    reply("+254712000002", "2", "in-4").await;
+    assert_eq!(last_body("+254712000002").await, "What went wrong?");
+    reply("+254712000002", "Too slow", "in-5").await;
+    // Finished: later texts are ordinary inbound messages again.
+    reply("+254712000001", "hello", "in-6").await;
+    assert_eq!(last_body("+254712000001").await, "Thank you!");
+
+    let results = app
+        .public(
+            "GET",
+            &format!("{flow_uri}/results"),
+            Some(&company.key),
+            None,
+        )
+        .await;
+    assert_eq!(results.body["completed"], 2, "{:?}", results.body);
+    assert_eq!(results.body["answers"]["liked"]["distinct_values"], 2);
+    assert_eq!(
+        results.body["answers"]["reason"]["top"][0]["value"],
+        "Too slow"
+    );
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM webhook_deliveries WHERE event = 'flow.completed'")
+            .await,
+        2
+    );
+    let payload: Value = sqlx::query_scalar(
+        "SELECT payload FROM webhook_deliveries WHERE event = 'flow.completed' ORDER BY id LIMIT 1",
+    )
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(payload["answers"], json!({ "liked": "yes", "rating": "5" }));
+
+    // Closing a survey abandons unanswered ones.
+    send_survey(vec!["+254712000003"], "+254711000001").await;
+    app.public(
+        "PATCH",
+        &flow_uri,
+        Some(&company.key),
+        Some(json!({ "status": "closed" })),
+    )
+    .await;
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM flow_sessions WHERE status = 'abandoned'")
+            .await,
+        1
+    );
 }

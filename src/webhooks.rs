@@ -40,7 +40,7 @@ use crate::worker::sleep_or_stop;
 use crate::AppState;
 
 /// Events a customer can subscribe to.
-pub const EVENTS: [&str; 7] = [
+pub const EVENTS: [&str; 8] = [
     "message.sent",
     "message.failed",
     "message.delivered",
@@ -49,6 +49,8 @@ pub const EVENTS: [&str; 7] = [
     "message.complained",
     // Someone texted the company (two-way SMS).
     "message.received",
+    // Someone finished a USSD menu or survey (with their answers).
+    "flow.completed",
 ];
 
 const MAX_ATTEMPTS: i32 = 10;
@@ -85,6 +87,33 @@ pub async fn enqueue_message_events<'e>(
     )
     .bind(message_ids)
     .bind(event)
+    .execute(db)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// Queues a "flow.completed" event: someone finished a USSD menu or survey.
+pub async fn enqueue_flow_completed<'e>(
+    db: impl PgExecutor<'e>,
+    session_id: i64,
+) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query(
+        "INSERT INTO webhook_deliveries (endpoint_id, client_id, event, payload)
+         SELECT e.id, s.client_id, 'flow.completed', jsonb_build_object(
+                    'session_id', s.id,
+                    'flow_id', s.flow_id,
+                    'flow_name', f.name,
+                    'kind', f.kind,
+                    'channel', s.channel,
+                    'phone', s.phone,
+                    'answers', s.answers,
+                    'occurred_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'))
+         FROM flow_sessions s
+         JOIN flows f ON f.id = s.flow_id
+         JOIN webhook_endpoints e ON e.client_id = s.client_id
+         WHERE s.id = $1 AND e.is_active AND 'flow.completed' = ANY(e.events)",
+    )
+    .bind(session_id)
     .execute(db)
     .await?;
     Ok(result.rows_affected())
