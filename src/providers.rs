@@ -403,6 +403,20 @@ impl EmailProvider {
         body_text: &str,
         body_html: Option<&str>,
     ) -> Result<String, SendError> {
+        self.send_from(None, to, subject, body_text, body_html)
+            .await
+    }
+
+    /// Like `send`, from a company's own verified address instead of the
+    /// platform's (`None` = the platform's address).
+    pub async fn send_from(
+        &self,
+        from_override: Option<&str>,
+        to: &str,
+        subject: &str,
+        body_text: &str,
+        body_html: Option<&str>,
+    ) -> Result<String, SendError> {
         match self {
             EmailProvider::NotConfigured => Err(SendError::temporary(
                 "no email provider is set up: add one in the admin API (POST /admin/providers)",
@@ -429,7 +443,7 @@ impl EmailProvider {
             } => {
                 send_ses(
                     client,
-                    from,
+                    from_override.unwrap_or(from),
                     configuration_set.as_deref(),
                     to,
                     subject,
@@ -445,6 +459,7 @@ impl EmailProvider {
                 from,
             } => {
                 // ADAPT THIS: change the field names to what your email provider expects.
+                let from = from_override.unwrap_or(from);
                 let body = json!({ "from": from, "to": to, "subject": subject, "text": body_text, "html": body_html });
                 post_json(client, url, api_key, &body).await
             }
@@ -531,6 +546,92 @@ where
             _ => SendError::permanent(message),
         },
         _ => SendError::permanent(message),
+    }
+}
+
+// ===========================================================================
+// Sending domains (DKIM), for companies that send from their own domain
+// ===========================================================================
+
+impl EmailProvider {
+    /// Registers a domain with the provider. Returns the DKIM tokens: each
+    /// becomes a DNS record `<token>._domainkey.<domain> CNAME <token>.dkim.amazonses.com`.
+    pub async fn create_domain(&self, domain: &str) -> Result<Vec<String>, String> {
+        match self {
+            EmailProvider::Ses { client, .. } => {
+                match client
+                    .create_email_identity()
+                    .email_identity(domain)
+                    .send()
+                    .await
+                {
+                    Ok(output) => Ok(output
+                        .dkim_attributes()
+                        .map(|d| d.tokens().to_vec())
+                        .unwrap_or_default()),
+                    // Added before (e.g. removed and re-added here): read its tokens.
+                    Err(err) if err.code() == Some("AlreadyExistsException") => {
+                        let output = client
+                            .get_email_identity()
+                            .email_identity(domain)
+                            .send()
+                            .await
+                            .map_err(|e| format!("Amazon SES: {}", DisplayErrorContext(&e)))?;
+                        Ok(output
+                            .dkim_attributes()
+                            .map(|d| d.tokens().to_vec())
+                            .unwrap_or_default())
+                    }
+                    Err(err) => Err(format!("Amazon SES: {}", DisplayErrorContext(&err))),
+                }
+            }
+            // Development and tests: pretend tokens, verified at the first check.
+            EmailProvider::Console | EmailProvider::Failing { .. } => Ok((1..=3)
+                .map(|i| format!("simulated{i}{}", domain.replace('.', "")))
+                .collect()),
+            EmailProvider::Http { .. } | EmailProvider::NotConfigured => Err(
+                "this email provider can't verify domains here; use an Amazon SES account".into(),
+            ),
+        }
+    }
+
+    /// Has the provider confirmed the domain's DNS records?
+    pub async fn domain_verified(&self, domain: &str) -> Result<bool, String> {
+        match self {
+            EmailProvider::Ses { client, .. } => {
+                let output = client
+                    .get_email_identity()
+                    .email_identity(domain)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Amazon SES: {}", DisplayErrorContext(&e)))?;
+                Ok(output.verified_for_sending_status())
+            }
+            EmailProvider::Console | EmailProvider::Failing { .. } => Ok(true),
+            EmailProvider::Http { .. } | EmailProvider::NotConfigured => {
+                Err("this email provider can't verify domains here".into())
+            }
+        }
+    }
+
+    /// Removes a domain from the provider. Best effort: a domain that's
+    /// already gone counts as removed.
+    pub async fn delete_domain(&self, domain: &str) -> Result<(), String> {
+        match self {
+            EmailProvider::Ses { client, .. } => {
+                match client
+                    .delete_email_identity()
+                    .email_identity(domain)
+                    .send()
+                    .await
+                {
+                    Ok(_) => Ok(()),
+                    Err(err) if err.code() == Some("NotFoundException") => Ok(()),
+                    Err(err) => Err(format!("Amazon SES: {}", DisplayErrorContext(&err))),
+                }
+            }
+            _ => Ok(()),
+        }
     }
 }
 

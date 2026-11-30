@@ -199,10 +199,13 @@ pub enum ClientPermission {
     /// Apply for sender IDs (with company documents) and choose the default.
     #[serde(rename = "sender_ids:manage")]
     SenderIdsManage,
+    /// Add and verify the company's own email sending domains.
+    #[serde(rename = "domains:manage")]
+    DomainsManage,
 }
 
 impl ClientPermission {
-    pub const ALL: [ClientPermission; 15] = [
+    pub const ALL: [ClientPermission; 16] = [
         ClientPermission::AccountRead,
         ClientPermission::AccountSettingsUpdate,
         ClientPermission::TransactionsRead,
@@ -218,6 +221,7 @@ impl ClientPermission {
         ClientPermission::TemplatesManage,
         ClientPermission::WebhooksManage,
         ClientPermission::SenderIdsManage,
+        ClientPermission::DomainsManage,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -237,6 +241,7 @@ impl ClientPermission {
             ClientPermission::TemplatesManage => "templates:manage",
             ClientPermission::WebhooksManage => "webhooks:manage",
             ClientPermission::SenderIdsManage => "sender_ids:manage",
+            ClientPermission::DomainsManage => "domains:manage",
         }
     }
 
@@ -267,7 +272,9 @@ impl ClientPermission {
             | ClientPermission::TopUpsCreate
             | ClientPermission::WebhooksManage
             // Applications carry the company's legal documents: people only.
-            | ClientPermission::SenderIdsManage => false,
+            | ClientPermission::SenderIdsManage
+            // A leaked key must not be able to point a domain at someone else.
+            | ClientPermission::DomainsManage => false,
         }
     }
 }
@@ -292,6 +299,7 @@ impl ClientRole {
             P::TemplatesManage => matches!(self, Owner | Admin | Developer | Sender),
             P::WebhooksManage => matches!(self, Owner | Admin | Developer),
             P::SenderIdsManage => matches!(self, Owner | Admin),
+            P::DomainsManage => matches!(self, Owner | Admin | Developer),
         }
     }
 
@@ -377,7 +385,7 @@ pub mod perm {
         AccountRead, AccountSettingsUpdate, TransactionsRead, NotificationsRead,
         UsersManage, ApiKeysManage, SmsSend, EmailSend, BatchesRead,
         TopUpsCreate, StatsRead, ContactsManage, TemplatesManage, WebhooksManage,
-        SenderIdsManage,
+        SenderIdsManage, DomainsManage,
     );
 }
 

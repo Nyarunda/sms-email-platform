@@ -1116,7 +1116,7 @@ async fn me_shows_role_and_permissions(pool: PgPool) {
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.body["actor"]["type"], "user");
     assert_eq!(r.body["actor"]["role"], "owner");
-    assert_eq!(r.body["permissions"].as_array().unwrap().len(), 15);
+    assert_eq!(r.body["permissions"].as_array().unwrap().len(), 16);
 
     let r = app.public("GET", "/v1/me", Some(&company.key), None).await;
     assert_eq!(r.body["actor"]["type"], "api_key");
@@ -6938,4 +6938,182 @@ async fn sign_up_can_be_switched_off(pool: PgPool) {
             "company_name": "NewCo", "owner_name": "F", "email": "f@n.test", "password": "a-long-new-passphrase-1" })))
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
+// ===========================================================================
+// 28. Sending from a company's own email domain
+// ===========================================================================
+
+#[sqlx::test]
+async fn companies_send_from_their_own_verified_domain(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let other = app.create_company("Other").await;
+    app.top_up(&company.id, "email", 10).await;
+    let email = |from: &str| json!({ "to": ["someone@example.com"], "subject": "Receipt", "body": "Thanks", "from": from });
+
+    // Add: DKIM records come back; the domain is normalised.
+    let r = app
+        .public(
+            "POST",
+            "/v1/email-domains",
+            Some(&company.owner),
+            Some(json!({ "domain": " Acme.CO.ke. " })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.body["domain"], "acme.co.ke");
+    assert_eq!(r.body["status"], "pending");
+    let records = r.body["dns_records"].as_array().unwrap();
+    assert_eq!(
+        records.iter().filter(|rec| rec["type"] == "CNAME").count(),
+        3
+    );
+    assert!(records[0]["name"]
+        .as_str()
+        .unwrap()
+        .ends_with("._domainkey.acme.co.ke"));
+    let id = r.body["id"].as_str().unwrap().to_string();
+
+    // Not verified yet: can't send from it.
+    let r = app
+        .public(
+            "POST",
+            "/v1/email",
+            Some(&company.key),
+            Some(email("billing@acme.co.ke")),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    let r = app
+        .public(
+            "POST",
+            &format!("/v1/email-domains/{id}/check"),
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["status"], "verified");
+
+    let r = app
+        .public(
+            "POST",
+            "/v1/email",
+            Some(&company.key),
+            Some(email("Billing@Acme.co.ke")),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    let from: Option<String> = sqlx::query_scalar("SELECT from_address FROM batches")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(from.as_deref(), Some("billing@acme.co.ke"));
+    assert_eq!(
+        worker::run_once(&app.state, Channel::Email).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM messages WHERE status = 'sent'")
+            .await,
+        1
+    );
+    // Other domains, and other companies' domains, are refused.
+    let r = app
+        .public(
+            "POST",
+            "/v1/email",
+            Some(&company.key),
+            Some(email("me@gmail.com")),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = app
+        .public(
+            "POST",
+            "/v1/email",
+            Some(&other.key),
+            Some(email("billing@acme.co.ke")),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = app
+        .public(
+            "POST",
+            "/v1/email-domains",
+            Some(&other.owner),
+            Some(json!({ "domain": "acme.co.ke" })),
+        )
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::CONFLICT,
+        "a domain belongs to one company"
+    );
+
+    // Who may manage domains: people with domains:manage, never API keys.
+    let (_, viewer) = app.add_member(&company, "viewer").await;
+    let (_, developer) = app.add_member(&company, "developer").await;
+    let add = json!({ "domain": "mail.acme.co.ke" });
+    assert_eq!(
+        app.public(
+            "POST",
+            "/v1/email-domains",
+            Some(&viewer),
+            Some(add.clone())
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        app.public(
+            "POST",
+            "/v1/email-domains",
+            Some(&company.key),
+            Some(add.clone())
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        app.public("POST", "/v1/email-domains", Some(&developer), Some(add))
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+    for bad in ["localhost", "not a domain", "https://acme.com"] {
+        let r = app
+            .public(
+                "POST",
+                "/v1/email-domains",
+                Some(&company.owner),
+                Some(json!({ "domain": bad })),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // Removed: no more sending from it.
+    let r = app
+        .public(
+            "DELETE",
+            &format!("/v1/email-domains/{id}"),
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let r = app
+        .public(
+            "POST",
+            "/v1/email",
+            Some(&company.key),
+            Some(email("billing@acme.co.ke")),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
 }

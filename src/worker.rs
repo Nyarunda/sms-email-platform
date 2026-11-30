@@ -81,6 +81,8 @@ struct Job {
     subject: Option<String>,
     body: String,
     body_html: Option<String>,
+    /// The company's own From address, if it chose one (email only).
+    from_address: Option<String>,
 }
 
 /// What happened when we tried to send one message.
@@ -262,7 +264,7 @@ const CLAIM_RESEND: &str = "WITH picked AS (
      RETURNING m.id, m.recipient, m.attempts, b.sender_id,
                COALESCE(m.subject_override, b.subject) AS subject,
                COALESCE(m.body_override, b.body) AS body,
-               COALESCE(m.body_html_override, b.body_html) AS body_html";
+               COALESCE(m.body_html_override, b.body_html) AS body_html, b.from_address";
 
 const CLAIM_QUEUED_ONLY: &str = "WITH picked AS (
          SELECT id FROM messages
@@ -283,7 +285,7 @@ const CLAIM_QUEUED_ONLY: &str = "WITH picked AS (
      RETURNING m.id, m.recipient, m.attempts, b.sender_id,
                COALESCE(m.subject_override, b.subject) AS subject,
                COALESCE(m.body_override, b.body) AS body,
-               COALESCE(m.body_html_override, b.body_html) AS body_html";
+               COALESCE(m.body_html_override, b.body_html) AS body_html, b.from_address";
 
 /// Takes the next group of due messages and marks them 'sending'.
 async fn claim_jobs(
@@ -332,9 +334,10 @@ async fn send_one(state: &AppState, channel: Channel, job: &Job) -> Outcome {
             let subject = job.subject.as_deref().unwrap_or("(no subject)");
             state
                 .providers
-                .send_email(
+                .send_email_from(
                     &state.db,
                     &state.secrets,
+                    job.from_address.as_deref(),
                     &job.recipient,
                     subject,
                     &job.body,

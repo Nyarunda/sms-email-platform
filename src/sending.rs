@@ -65,6 +65,8 @@ impl NewMessage {
 pub struct NewBatch {
     pub channel: Channel,
     pub sender_id: Option<String>,
+    /// Email only: the company's own verified From address (None = platform's).
+    pub from_address: Option<String>,
     pub subject: Option<String>,
     pub body: String,
     pub body_html: Option<String>,
@@ -141,8 +143,8 @@ pub async fn queue_batch(
     // c. Create the batch.
     let batch_id: Uuid = sqlx::query_scalar(
         "INSERT INTO batches
-            (client_id, channel, sender_id, subject, body, total_messages, credits_charged, idempotency_key, body_html)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            (client_id, channel, sender_id, subject, body, total_messages, credits_charged, idempotency_key, body_html, from_address)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          RETURNING id",
     )
     .bind(client_id)
@@ -154,6 +156,7 @@ pub async fn queue_batch(
     .bind(total_credits)
     .bind(&idempotency_key)
     .bind(&batch.body_html)
+    .bind(&batch.from_address)
     .fetch_one(&mut *tx)
     .await
     .map_err(|err| {
@@ -346,6 +349,36 @@ pub async fn sender_for(
     }
 }
 
+/// The From address for an email send: `None` (the platform's address) when
+/// not given; otherwise it must be an address on one of the company's
+/// VERIFIED sending domains (see routes/email_domains.rs).
+pub async fn email_from_for(
+    state: &AppState,
+    client_id: Uuid,
+    from: Option<&str>,
+) -> Result<Option<String>, AppError> {
+    let Some(raw) = from else {
+        return Ok(None);
+    };
+    let address = crate::validation::normalize_email(raw)
+        .ok_or_else(|| AppError::BadRequest("from must be an email address".into()))?;
+    let domain = address.rsplit('@').next().unwrap_or("");
+    let verified: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM email_domains
+                        WHERE client_id = $1 AND domain = $2 AND status = 'verified')",
+    )
+    .bind(client_id)
+    .bind(domain)
+    .fetch_one(&state.db)
+    .await?;
+    if !verified {
+        return Err(AppError::BadRequest(format!(
+            "{domain} isn't one of your verified sending domains (see GET /v1/email-domains)"
+        )));
+    }
+    Ok(Some(address))
+}
+
 /// What to send, to whom. Stored as JSON for scheduled sends, so every field
 /// must be plain data.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -366,8 +399,9 @@ pub struct SendSpec {
     /// Values for {{placeholders}}, the same for every recipient.
     #[serde(default)]
     pub variables: HashMap<String, String>,
-    /// SMS only: which of the company's ACTIVE sender IDs to send from.
-    /// Leave out to use the default one. (`default` keeps schedules saved
+    /// SMS: which of the company's ACTIVE sender IDs to send from (default:
+    /// its default one). Email: an address on a verified sending domain
+    /// (default: the platform's address). (`default` keeps schedules saved
     /// before this field existed readable.)
     #[serde(default)]
     pub from: Option<String>,
@@ -492,17 +526,18 @@ pub async fn resolve(
     // 4. The SMS sender name: the one asked for (if approved), else the default.
     let sender_id = match spec.channel {
         Channel::Sms => sender_for(state, client_id, spec.from.as_deref()).await?,
-        Channel::Email if spec.from.is_some() => {
-            return Err(AppError::BadRequest(
-                "from is for SMS sender IDs; emails are sent from the platform address".into(),
-            ))
-        }
         Channel::Email => None,
+    };
+    // Email: `from` is an address on one of the company's verified domains.
+    let from_address = match spec.channel {
+        Channel::Email => email_from_for(state, client_id, spec.from.as_deref()).await?,
+        Channel::Sms => None,
     };
 
     Ok(NewBatch {
         channel: spec.channel,
         sender_id,
+        from_address,
         subject: shared_subject,
         body: shared_body,
         body_html: shared_html,
