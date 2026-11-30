@@ -8955,8 +8955,13 @@ async fn smpp_clients_bind_submit_and_get_receipts(pool: PgPool) {
         .call(command::SUBMIT_SM, &submit("", "abc", b"x", 0, false))
         .await;
     assert_eq!(st, status::INVALID_DESTINATION);
-    let (st, _) = c.call(0x0000_0103, &[]).await; // data_sm: not supported
-    assert_eq!(st, status::INVALID_COMMAND_ID);
+    // data_sm isn't supported: answered with generic_nack.
+    let sequence = c.send(0x0000_0103, &[]).await;
+    let (header, _) = c.read().await.unwrap();
+    assert_eq!(
+        (header.command_id, header.status, header.sequence),
+        (command::GENERIC_NACK, status::INVALID_COMMAND_ID, sequence)
+    );
 
     // A long message in two UDH parts becomes one message.
     let part1 = [&[0x05u8, 0x00, 0x03, 0x07, 0x02, 0x01][..], b"Hello, "].concat();
