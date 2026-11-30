@@ -76,9 +76,12 @@ export function createApi(options: ApiOptions): ApiClient {
       } catch {
         // not JSON
       }
+      const serverMessage =
+        body && typeof body === 'object' && 'error' in body ? (body as { error: unknown }).error : undefined
       const message =
-        (body && typeof body === 'object' && 'error' in body && typeof body.error === 'string' && body.error) ||
-        `${response.status} ${response.statusText}`.trim()
+        typeof serverMessage === 'string' && serverMessage
+          ? serverMessage
+          : `${response.status} ${response.statusText}`.trim()
       if (response.status === 401 && token && !path.includes('/auth/')) {
         storage.removeItem(options.tokenKey)
         options.onUnauthorized?.()

@@ -41,6 +41,8 @@ const canChange = computed(() => {
   const b = batch.data.value
   return !!b && session.can(b.channel === 'email' ? 'email:send' : b.channel === 'whatsapp' ? 'whatsapp:send' : 'sms:send')
 })
+type Failure = BatchStatus['failures'][number]
+const reason = (row: unknown) => (row as Failure).error ?? 'failed'
 const pending = computed(() => (batch.data.value ? batch.data.value.queued : 0))
 
 async function cancel() {
@@ -96,7 +98,7 @@ async function retry() {
           row-key="recipient"
           empty-title="No failures"
         >
-          <template #cell-error="{ row }"><Badge :variant="statusVariant('failed')">{{ (row as { error: string | null }).error ?? 'failed' }}</Badge></template>
+          <template #cell-error="{ row }"><Badge :variant="statusVariant('failed')">{{ reason(row) }}</Badge></template>
         </DataTable>
       </CardContent>
     </Card>
