@@ -48,6 +48,8 @@ pub struct NewMessage {
     pub body: Option<String>,
     pub subject: Option<String>,
     pub body_html: Option<String>,
+    /// WhatsApp: this recipient's own template values (None = the batch's).
+    pub wa_params: Option<Vec<String>>,
 }
 
 impl NewMessage {
@@ -58,6 +60,7 @@ impl NewMessage {
             body: None,
             subject: None,
             body_html: None,
+            wa_params: None,
         }
     }
 }
@@ -70,6 +73,9 @@ pub struct NewBatch {
     /// Skip the company's fair-queue pacing and go out now: one-time codes
     /// and auto-replies, where seconds matter. Only set by our own code.
     pub urgent: bool,
+    /// WhatsApp: the approved template and the values shared by everyone.
+    pub wa_template_id: Option<Uuid>,
+    pub wa_params: Option<Vec<String>>,
     pub subject: Option<String>,
     pub body: String,
     pub body_html: Option<String>,
@@ -146,8 +152,9 @@ pub async fn queue_batch(
     // c. Create the batch.
     let batch_id: Uuid = sqlx::query_scalar(
         "INSERT INTO batches
-            (client_id, channel, sender_id, subject, body, total_messages, credits_charged, idempotency_key, body_html, from_address)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            (client_id, channel, sender_id, subject, body, total_messages, credits_charged, idempotency_key,
+             body_html, from_address, wa_template_id, wa_params)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          RETURNING id",
     )
     .bind(client_id)
@@ -160,6 +167,8 @@ pub async fn queue_batch(
     .bind(&idempotency_key)
     .bind(&batch.body_html)
     .bind(&batch.from_address)
+    .bind(batch.wa_template_id)
+    .bind(&batch.wa_params)
     .fetch_one(&mut *tx)
     .await
     .map_err(|err| {
@@ -222,7 +231,11 @@ pub async fn queue_batch(
     let mut bodies = Vec::with_capacity(batch.messages.len());
     let mut subjects = Vec::with_capacity(batch.messages.len());
     let mut htmls = Vec::with_capacity(batch.messages.len());
+    // Per-recipient WhatsApp values, as JSON text (a list of lists can't be a
+    // plain SQL array when the inner lists differ in length).
+    let mut wa_params = Vec::with_capacity(batch.messages.len());
     for m in batch.messages {
+        wa_params.push(m.wa_params.map(|p| serde_json::Value::from(p).to_string()));
         recipients.push(m.recipient);
         prices.push(m.credits);
         bodies.push(m.body);
@@ -232,11 +245,13 @@ pub async fn queue_batch(
     sqlx::query(
         "INSERT INTO messages
             (batch_id, client_id, channel, recipient, credits, next_attempt_at,
-             body_override, subject_override, body_html_override)
+             body_override, subject_override, body_html_override, wa_params)
          SELECT $1, $2, $3, r.recipient, r.credits, $4 + make_interval(secs => (r.n - 1) / $5),
-                r.body, r.subject, r.html
-         FROM UNNEST($6::text[], $7::bigint[], $8::text[], $9::text[], $10::text[])
-              WITH ORDINALITY AS r(recipient, credits, body, subject, html, n)",
+                r.body, r.subject, r.html,
+                CASE WHEN r.wa IS NULL THEN NULL
+                     ELSE ARRAY(SELECT jsonb_array_elements_text(r.wa::jsonb)) END
+         FROM UNNEST($6::text[], $7::bigint[], $8::text[], $9::text[], $10::text[], $11::text[])
+              WITH ORDINALITY AS r(recipient, credits, body, subject, html, wa, n)",
     )
     .bind(batch_id)
     .bind(client_id)
@@ -248,6 +263,7 @@ pub async fn queue_batch(
     .bind(&bodies)
     .bind(&subjects)
     .bind(&htmls)
+    .bind(&wa_params)
     .execute(&mut *tx)
     .await?;
 
@@ -277,7 +293,7 @@ pub async fn queue_batch(
 /// Which contacts column holds this channel's address. Fixed text only.
 pub fn contact_column(channel: Channel) -> &'static str {
     match channel {
-        Channel::Sms => "phone",
+        Channel::Sms | Channel::Whatsapp => "phone",
         Channel::Email => "email",
     }
 }
@@ -288,7 +304,7 @@ pub fn normalize_recipients(channel: Channel, raw: Vec<String>) -> Result<Vec<St
     let mut bad = Vec::new();
     for value in raw {
         let normalized = match channel {
-            Channel::Sms => normalize_phone(&value),
+            Channel::Sms | Channel::Whatsapp => normalize_phone(&value),
             Channel::Email => normalize_email(&value),
         };
         match normalized {
@@ -298,7 +314,7 @@ pub fn normalize_recipients(channel: Channel, raw: Vec<String>) -> Result<Vec<St
     }
     if !bad.is_empty() {
         let what = match channel {
-            Channel::Sms => {
+            Channel::Sms | Channel::Whatsapp => {
                 "phone number(s). Use international format with country code, like +447700900123."
             }
             Channel::Email => "email address(es).",
@@ -431,6 +447,12 @@ pub async fn resolve(
     spec: &SendSpec,
 ) -> Result<NewBatch, AppError> {
     validate_variables(&spec.variables)?;
+    if spec.channel == Channel::Whatsapp {
+        // WhatsApp needs a Meta-approved template: it has its own endpoint.
+        return Err(AppError::BadRequest(
+            "send WhatsApp messages with POST /v1/whatsapp (approved templates only)".into(),
+        ));
+    }
 
     // 1. The content: a saved template, or text in the request.
     let (subject_src, body_src, html_src) = match (spec.template_id, &spec.message) {
@@ -522,7 +544,8 @@ pub async fn resolve(
         check_rendered(spec.channel, &r.address, subject.as_deref(), &body)?;
         let credits = match spec.channel {
             Channel::Sms => sms_segments(&body),
-            Channel::Email => 1,
+            // (WhatsApp never gets here: `resolve` refuses it up front.)
+            Channel::Email | Channel::Whatsapp => 1,
         };
         // Store per-message text only when it differs from the shared text.
         messages.push(NewMessage {
@@ -531,18 +554,19 @@ pub async fn resolve(
             body: (body != shared_body).then_some(body),
             subject: subject.filter(|s| Some(s) != shared_subject.as_ref()),
             body_html: html.filter(|h| Some(h) != shared_html.as_ref()),
+            wa_params: None,
         });
     }
 
     // 4. The SMS sender name: the one asked for (if approved), else the default.
     let sender_id = match spec.channel {
         Channel::Sms => sender_for(state, client_id, spec.from.as_deref()).await?,
-        Channel::Email => None,
+        Channel::Email | Channel::Whatsapp => None,
     };
     // Email: `from` is an address on one of the company's verified domains.
     let from_address = match spec.channel {
         Channel::Email => email_from_for(state, client_id, spec.from.as_deref()).await?,
-        Channel::Sms => None,
+        Channel::Sms | Channel::Whatsapp => None,
     };
 
     Ok(NewBatch {
@@ -550,6 +574,8 @@ pub async fn resolve(
         sender_id,
         from_address,
         urgent: false,
+        wa_template_id: None,
+        wa_params: None,
         subject: shared_subject,
         body: shared_body,
         body_html: shared_html,
@@ -582,7 +608,7 @@ async fn gather_recipients(
     let mut known_values: HashMap<String, HashMap<String, String>> = HashMap::new();
     for (name, phone, email, attributes) in known {
         let address = match spec.channel {
-            Channel::Sms => phone.clone(),
+            Channel::Sms | Channel::Whatsapp => phone.clone(),
             Channel::Email => email.clone(),
         };
         if let Some(address) = address {
@@ -635,7 +661,7 @@ async fn gather_recipients(
             .await?;
         for (name, phone, email, attributes) in members {
             let address = match spec.channel {
-                Channel::Sms => phone.clone(),
+                Channel::Sms | Channel::Whatsapp => phone.clone(),
                 Channel::Email => email.clone(),
             };
             let Some(address) = address else { continue };
@@ -705,6 +731,12 @@ pub fn check_content(
                     "message is longer than {MAX_SMS_CHARS} characters"
                 )));
             }
+        }
+        // WhatsApp text comes from approved templates (routes/whatsapp.rs).
+        Channel::Whatsapp => {
+            return Err(AppError::BadRequest(
+                "send WhatsApp messages with POST /v1/whatsapp (approved templates only)".into(),
+            ))
         }
         Channel::Email => {
             let subject = subject.map(str::trim).unwrap_or_default();

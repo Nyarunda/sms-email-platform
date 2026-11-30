@@ -185,6 +185,7 @@ pub async fn start_mpesa_topup(
     let description = match req.channel {
         Channel::Sms => "SMS credits",
         Channel::Email => "Email credits",
+        Channel::Whatsapp => "WhatsApp credits",
     };
     let message = match state.mpesa.stk_push(&phone, amount_kes, description).await {
         Ok(accepted) => {

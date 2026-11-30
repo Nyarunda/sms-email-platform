@@ -84,14 +84,15 @@ pub async fn summary(
     .fetch_all(&state.db)
     .await?;
 
-    let balances: (i64, i64) =
-        sqlx::query_as("SELECT sms_credits, email_credits FROM clients WHERE id = $1")
-            .bind(client.client_id)
-            .fetch_one(&state.db)
-            .await?;
+    let balances: (i64, i64, i64) = sqlx::query_as(
+        "SELECT sms_credits, email_credits, whatsapp_credits FROM clients WHERE id = $1",
+    )
+    .bind(client.client_id)
+    .fetch_one(&state.db)
+    .await?;
 
     let mut channels = Map::new();
-    for channel in [Channel::Sms, Channel::Email] {
+    for channel in [Channel::Sms, Channel::Email, Channel::Whatsapp] {
         let c = channel.as_str();
         let mine = || rows.iter().filter(move |r| r.0 == c);
         let by_status = |s: &str| -> i64 { mine().filter(|r| r.1 == s).map(|r| r.3).sum() };
@@ -138,7 +139,11 @@ pub async fn summary(
                 "credits_spent": spent,
                 "credits_bought": ledger_sum("topup"),
                 "amount_paid_kes": paid_cents as f64 / 100.0,
-                "balance": match channel { Channel::Sms => balances.0, Channel::Email => balances.1 },
+                "balance": match channel {
+                    Channel::Sms => balances.0,
+                    Channel::Email => balances.1,
+                    Channel::Whatsapp => balances.2,
+                },
             }),
         );
     }

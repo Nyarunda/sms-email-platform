@@ -45,6 +45,7 @@ pub async fn debit(
     let limit = match channel {
         Channel::Sms => "sms_credit_limit",
         Channel::Email => "email_credit_limit",
+        Channel::Whatsapp => "whatsapp_credit_limit",
     };
 
     // Subtract only if the balance (plus any credit limit) is big enough.

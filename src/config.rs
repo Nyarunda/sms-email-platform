@@ -70,6 +70,13 @@ pub struct Config {
     /// Price of one credit in Kenyan cents (80 = KES 0.80).
     pub sms_price_cents: i64,
     pub email_price_cents: i64,
+    /// Price of one WhatsApp credit, in cents.
+    pub whatsapp_price_cents: i64,
+    /// Credits per WhatsApp message, by template category (Meta charges
+    /// marketing far more than utility or authentication).
+    pub whatsapp_marketing_credits: i64,
+    pub whatsapp_utility_credits: i64,
+    pub whatsapp_authentication_credits: i64,
     pub min_topup_kes: i64,
     pub max_topup_kes: i64,
     /// Settling a payment under review needs a second staff member's approval.
@@ -97,9 +104,11 @@ pub struct Config {
     pub claim_batch_size: i64,
     pub sms_concurrency: usize,
     pub email_concurrency: usize,
+    pub whatsapp_concurrency: usize,
     /// Most sends per second to each provider from THIS server (0 = no limit).
     pub sms_rate_per_second: f64,
     pub email_rate_per_second: f64,
+    pub whatsapp_rate_per_second: f64,
 
     // ---- Providers ----
     /// "console", "http", "africastalking", "fail-temporary", "fail-permanent"
@@ -165,6 +174,12 @@ impl Config {
             mpesa_account_reference: optional("MPESA_ACCOUNT_REFERENCE", "TOPUP"),
             sms_price_cents: number("SMS_PRICE_CENTS", 80)?,
             email_price_cents: number("EMAIL_PRICE_CENTS", 5)?,
+            // With 80 cents a credit: marketing KES 4.00, utility and
+            // authentication KES 0.80 (Mobile Sasa's published prices).
+            whatsapp_price_cents: number("WHATSAPP_PRICE_CENTS", 80)?,
+            whatsapp_marketing_credits: number("WHATSAPP_MARKETING_CREDITS", 5)?,
+            whatsapp_utility_credits: number("WHATSAPP_UTILITY_CREDITS", 1)?,
+            whatsapp_authentication_credits: number("WHATSAPP_AUTHENTICATION_CREDITS", 1)?,
             min_topup_kes: number("MIN_TOPUP_KES", 10)?,
             max_topup_kes: number("MAX_TOPUP_KES", 150_000)?,
             require_two_person_approval: optional("REQUIRE_TWO_PERSON_APPROVAL", "true") != "false",
@@ -181,8 +196,10 @@ impl Config {
             claim_batch_size: number("CLAIM_BATCH_SIZE", 500)?,
             sms_concurrency: number("SMS_CONCURRENCY", 100)?,
             email_concurrency: number("EMAIL_CONCURRENCY", 100)?,
+            whatsapp_concurrency: number("WHATSAPP_CONCURRENCY", 50)?,
             sms_rate_per_second: number_or_zero("SMS_RATE_PER_SECOND", 0)? as f64,
             email_rate_per_second: number_or_zero("EMAIL_RATE_PER_SECOND", 0)? as f64,
+            whatsapp_rate_per_second: number_or_zero("WHATSAPP_RATE_PER_SECOND", 0)? as f64,
 
             sms_provider: optional("SMS_PROVIDER", "console"),
             africastalking_username: optional("AFRICASTALKING_USERNAME", ""),
@@ -216,6 +233,7 @@ impl Config {
         for (name, rate) in [
             ("SMS_RATE_PER_SECOND", self.sms_rate_per_second),
             ("EMAIL_RATE_PER_SECOND", self.email_rate_per_second),
+            ("WHATSAPP_RATE_PER_SECOND", self.whatsapp_rate_per_second),
         ] {
             if !rate.is_finite() || rate < 0.0 {
                 return Err(format!("{name} must be 0 (no limit) or a positive number"));
@@ -415,6 +433,10 @@ impl Config {
             mpesa_account_reference: "TOPUP".into(),
             sms_price_cents: 80,
             email_price_cents: 5,
+            whatsapp_price_cents: 80,
+            whatsapp_marketing_credits: 5,
+            whatsapp_utility_credits: 1,
+            whatsapp_authentication_credits: 1,
             min_topup_kes: 10,
             max_topup_kes: 150_000,
             require_two_person_approval: true,
@@ -430,8 +452,10 @@ impl Config {
             claim_batch_size: 500,
             sms_concurrency: 10,
             email_concurrency: 10,
+            whatsapp_concurrency: 10,
             sms_rate_per_second: 0.0,
             email_rate_per_second: 0.0,
+            whatsapp_rate_per_second: 0.0,
             sms_provider: "console".into(),
             africastalking_username: String::new(),
             africastalking_api_key: String::new(),

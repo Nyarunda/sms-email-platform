@@ -72,6 +72,8 @@ pub async fn send_sms(
         },
         from_address: None,
         urgent: false,
+        wa_template_id: None,
+        wa_params: None,
         subject: None,
         body: req.message,
         body_html: None,
@@ -131,6 +133,8 @@ pub async fn send_email(
         sender_id: None,
         from_address,
         urgent: false,
+        wa_template_id: None,
+        wa_params: None,
         subject: Some(subject),
         body: req.body,
         body_html: req.html,
@@ -255,6 +259,7 @@ pub fn send_permission(channel: Channel) -> ClientPermission {
     match channel {
         Channel::Sms => ClientPermission::SmsSend,
         Channel::Email => ClientPermission::EmailSend,
+        Channel::Whatsapp => ClientPermission::WhatsappSend,
     }
 }
 

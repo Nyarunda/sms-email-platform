@@ -43,7 +43,7 @@ use sms_email_platform::{alerts, routes, worker, AppState};
 
 const OWNER_EMAIL: &str = "owner@platform.test";
 const OWNER_PASSWORD: &str = "owner-passphrase-123";
-const ALL_KEY_SCOPES: [&str; 9] = [
+const ALL_KEY_SCOPES: [&str; 10] = [
     "account:read",
     "transactions:read",
     "notifications:read",
@@ -53,6 +53,7 @@ const ALL_KEY_SCOPES: [&str; 9] = [
     "stats:read",
     "contacts:manage",
     "templates:manage",
+    "whatsapp:send",
 ];
 
 // ---------------------------------------------------------------------------
@@ -1116,7 +1117,7 @@ async fn me_shows_role_and_permissions(pool: PgPool) {
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.body["actor"]["type"], "user");
     assert_eq!(r.body["actor"]["role"], "owner");
-    assert_eq!(r.body["permissions"].as_array().unwrap().len(), 16);
+    assert_eq!(r.body["permissions"].as_array().unwrap().len(), 17);
 
     let r = app.public("GET", "/v1/me", Some(&company.key), None).await;
     assert_eq!(r.body["actor"]["type"], "api_key");
@@ -7484,4 +7485,307 @@ async fn one_time_codes_are_sent_checked_once_and_rate_limited(pool: PgPool) {
         )
         .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
+
+// ===========================================================================
+// 26. WhatsApp: templates, sending, Meta's webhook
+// ===========================================================================
+
+/// Signs a body the way Meta does (X-Hub-Signature-256).
+fn meta_signature(app_secret: &str, body: &str) -> String {
+    use hmac::{Hmac, Mac};
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(app_secret.as_bytes()).unwrap();
+    mac.update(body.as_bytes());
+    format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
+}
+
+#[sqlx::test]
+async fn whatsapp_templates_sending_statuses_and_replies(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let other = app.create_company("Other").await;
+
+    // No WhatsApp account yet: templates can't be registered.
+    let template = json!({
+        "name": "order_shipped", "language": "en", "category": "utility",
+        "body": "Hi {{1}}, order {{2}} is on its way.", "examples": ["Jane", "A42"]
+    });
+    let r = app
+        .public(
+            "POST",
+            "/v1/whatsapp/templates",
+            Some(&company.key),
+            Some(template.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+
+    let account = add_provider(
+        &app,
+        json!({
+            "name": "WhatsApp (test)", "channel": "whatsapp", "kind": "console",
+            "secret": { "app_secret": "meta-app-secret", "verify_token": "verify-me" },
+            "priority": 10
+        }),
+    )
+    .await;
+
+    // Template checks.
+    for bad in [
+        json!({ "name": "Bad Name", "language": "en", "category": "utility", "body": "x" }),
+        json!({ "name": "ok", "language": "english", "category": "utility", "body": "x" }),
+        json!({ "name": "ok", "language": "en", "category": "spam", "body": "x" }),
+        json!({ "name": "ok", "language": "en", "category": "utility", "body": "Hi {{2}}", "examples": ["a"] }),
+        json!({ "name": "ok", "language": "en", "category": "utility", "body": "Hi {{1}}" }),
+    ] {
+        let r = app
+            .public(
+                "POST",
+                "/v1/whatsapp/templates",
+                Some(&company.key),
+                Some(bad.clone()),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let r = app
+        .public(
+            "POST",
+            "/v1/whatsapp/templates",
+            Some(&company.key),
+            Some(template.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.body["status"], "approved");
+    assert_eq!(r.body["param_count"], 2);
+    let template_id = r.body["id"].as_str().unwrap().to_string();
+    let meta_name: String = sqlx::query_scalar("SELECT meta_name FROM whatsapp_templates")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert!(meta_name.starts_with('c') && meta_name.ends_with("_order_shipped"));
+    // Same name again: conflict. Another language: fine. Another company: fine.
+    let r = app
+        .public(
+            "POST",
+            "/v1/whatsapp/templates",
+            Some(&company.key),
+            Some(template.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    let mut swahili = template.clone();
+    swahili["language"] = json!("sw");
+    let r = app
+        .public(
+            "POST",
+            "/v1/whatsapp/templates",
+            Some(&company.key),
+            Some(swahili),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let r = app
+        .public(
+            "POST",
+            "/v1/whatsapp/templates",
+            Some(&other.key),
+            Some(template.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let mine = app
+        .public("GET", "/v1/whatsapp/templates", Some(&company.key), None)
+        .await;
+    assert_eq!(mine.body.as_array().unwrap().len(), 2);
+    let r = app
+        .public(
+            "POST",
+            &format!("/v1/whatsapp/templates/{template_id}/refresh"),
+            Some(&company.key),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let r = app
+        .public(
+            "POST",
+            &format!("/v1/whatsapp/templates/{template_id}/refresh"),
+            Some(&other.key),
+            None,
+        )
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::NOT_FOUND,
+        "other companies' templates are hidden"
+    );
+
+    // Sending needs WhatsApp credits.
+    let send_body = json!({
+        "to": ["+254712000001", "+254712000002"], "template_id": template_id,
+        "params": ["friend", "A1"],
+        "per_recipient": { "+254712000002": ["Jane", "A42"] }
+    });
+    let r = app
+        .public(
+            "POST",
+            "/v1/whatsapp",
+            Some(&company.key),
+            Some(send_body.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::PAYMENT_REQUIRED, "{:?}", r.body);
+    app.top_up(&company.id, "whatsapp", 10).await;
+    // Wrong number of values, someone else's template, the plain SMS route.
+    let r = app
+        .public(
+            "POST",
+            "/v1/whatsapp",
+            Some(&company.key),
+            Some(json!({ "to": ["+254712000001"], "template_id": template_id, "params": ["only one"] })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = app
+        .public(
+            "POST",
+            "/v1/whatsapp",
+            Some(&other.key),
+            Some(send_body.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = app
+        .public(
+            "POST",
+            "/v1/send",
+            Some(&company.key),
+            Some(json!({ "channel": "whatsapp", "to": ["+254712000001"], "message": "hi" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+    // Viewers can't send.
+    let (_, viewer) = app.add_member(&company, "viewer").await;
+    let r = app
+        .public(
+            "POST",
+            "/v1/whatsapp",
+            Some(&viewer),
+            Some(send_body.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+
+    let r = app
+        .public("POST", "/v1/whatsapp", Some(&company.key), Some(send_body))
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    assert_eq!(
+        app.balance(&company.id, Channel::Whatsapp).await,
+        8,
+        "utility: 1 credit each"
+    );
+    let personal: String =
+        sqlx::query_scalar("SELECT body_override FROM messages WHERE recipient = '+254712000002'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(personal, "Hi Jane, order A42 is on its way.");
+
+    assert_eq!(
+        worker::run_once(&app.state, Channel::Whatsapp)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM messages WHERE status = 'sent' AND provider_message_id LIKE 'wamid.%'")
+            .await,
+        2
+    );
+    let wamid: String = sqlx::query_scalar(
+        "SELECT provider_message_id FROM messages WHERE recipient = '+254712000001'",
+    )
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+
+    // Meta's URL check.
+    let verify = |token: &str| {
+        format!(
+            "/webhooks/whatsapp/{account}?hub.mode=subscribe&hub.verify_token={token}&hub.challenge=abc-challenge"
+        )
+    };
+    let r = app.public("GET", &verify("verify-me"), None, None).await;
+    assert_eq!(
+        (r.status, r.body.clone()),
+        (StatusCode::OK, json!("abc-challenge"))
+    );
+    let r = app.public("GET", &verify("wrong"), None, None).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+
+    // A delivery status and a reply, signed by Meta.
+    let payload = json!({ "entry": [{ "changes": [{ "value": {
+        "metadata": { "display_phone_number": "254700111222" },
+        "statuses": [{ "id": wamid, "status": "read" }],
+        "messages": [{ "from": "254712000001", "id": "wamid.reply-1", "text": { "body": "Thanks!" } }]
+    } }] }] });
+    let text = payload.to_string();
+    let uri = format!("/webhooks/whatsapp/{account}");
+    let signed = meta_signature("meta-app-secret", &text);
+    let r = send(
+        &app.public,
+        build(
+            "POST",
+            &uri,
+            None,
+            Some(&payload),
+            &[("x-hub-signature-256", &signed)],
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body, json!({ "statuses": 1, "replies": 1 }));
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT delivery_status FROM messages WHERE provider_message_id = $1")
+            .bind(&wamid)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(status.as_deref(), Some("delivered"));
+    let inbound = app
+        .public("GET", "/v1/inbound", Some(&company.key), None)
+        .await;
+    assert_eq!(inbound.body[0]["text"], "Thanks!");
+    assert_eq!(inbound.body[0]["from_number"], "+254712000001");
+    let theirs = app
+        .public("GET", "/v1/inbound", Some(&other.key), None)
+        .await;
+    assert_eq!(theirs.body.as_array().unwrap().len(), 0);
+    // Meta retries: stored once.
+    let r = send(
+        &app.public,
+        build(
+            "POST",
+            &uri,
+            None,
+            Some(&payload),
+            &[("x-hub-signature-256", &signed)],
+        ),
+    )
+    .await;
+    assert_eq!(r.body, json!({ "statuses": 0, "replies": 0 }));
+
+    // Forged or unsigned: refused.
+    let forged = meta_signature("guess", &text);
+    for headers in [vec![("x-hub-signature-256", forged.as_str())], vec![]] {
+        let r = send(
+            &app.public,
+            build("POST", &uri, None, Some(&payload), &headers),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND);
+    }
 }

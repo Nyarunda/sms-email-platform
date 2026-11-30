@@ -30,6 +30,7 @@ pub mod topups;
 pub mod two_way;
 mod users;
 mod webhooks;
+pub mod whatsapp;
 
 use std::time::Duration;
 
@@ -121,6 +122,20 @@ pub fn public_router(state: AppState) -> Router {
         .route(
             "/webhooks/africastalking-inbound/{secret}",
             post(two_way::africastalking_inbound),
+        )
+        // ---- WhatsApp ----
+        .route("/v1/whatsapp", post(whatsapp::send))
+        .route(
+            "/v1/whatsapp/templates",
+            get(whatsapp::list_templates).post(whatsapp::create_template),
+        )
+        .route(
+            "/v1/whatsapp/templates/{id}/refresh",
+            post(whatsapp::refresh_template),
+        )
+        .route(
+            "/webhooks/whatsapp/{account_id}",
+            get(whatsapp::verify_webhook).post(whatsapp::webhook),
         )
         .route("/v1/invoices", get(invoices::list_invoices))
         .route("/v1/invoices/{id}", get(invoices::get_invoice))

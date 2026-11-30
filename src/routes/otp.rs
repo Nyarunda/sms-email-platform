@@ -40,6 +40,7 @@ fn permission_for(channel: Channel) -> ClientPermission {
     match channel {
         Channel::Sms => ClientPermission::SmsSend,
         Channel::Email => ClientPermission::EmailSend,
+        Channel::Whatsapp => ClientPermission::WhatsappSend,
     }
 }
 
@@ -75,6 +76,11 @@ pub async fn send_otp(
     Json(req): Json<SendOtp>,
 ) -> Result<(StatusCode, Json<Value>), AppError> {
     client.require(permission_for(req.channel))?;
+    if req.channel == Channel::Whatsapp {
+        return Err(AppError::BadRequest(
+            "one-time codes go by sms or email (WhatsApp needs an approved authentication template)".into(),
+        ));
+    }
     let length = req.length.unwrap_or(6);
     if !(4..=8).contains(&length) {
         return Err(AppError::BadRequest("length must be 4-8 digits".into()));
@@ -84,7 +90,7 @@ pub async fn send_otp(
         return Err(AppError::BadRequest("ttl_seconds must be 60-1800".into()));
     }
     let to = match req.channel {
-        Channel::Sms => normalize_phone(&req.to),
+        Channel::Sms | Channel::Whatsapp => normalize_phone(&req.to),
         Channel::Email => normalize_email(&req.to),
     }
     .ok_or_else(|| {
@@ -121,19 +127,22 @@ pub async fn send_otp(
             None,
             sending::email_from_for(&state, client.client_id, req.from.as_deref()).await?,
         ),
+        Channel::Whatsapp => (None, None), // refused above
     };
     let otp_id = Uuid::new_v4();
     let code = random_code(length);
     let text = template.replace("{code}", &code);
     let credits = match req.channel {
         Channel::Sms => sms_segments(&text),
-        Channel::Email => 1,
+        Channel::Email | Channel::Whatsapp => 1,
     };
     let batch = NewBatch {
         channel: req.channel,
         sender_id,
         from_address,
         urgent: true, // ahead of the company's own bulk sends
+        wa_template_id: None,
+        wa_params: None,
         subject: (req.channel == Channel::Email).then(|| "Your verification code".to_string()),
         body: text,
         body_html: None,

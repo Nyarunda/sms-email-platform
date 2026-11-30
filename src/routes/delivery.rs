@@ -52,7 +52,7 @@ pub(crate) fn check_secret(state: &AppState, given: &str) -> Result<(), AppError
 ///
 /// The FIRST final result wins (a late "failed" can't undo "delivered"),
 /// except a spam complaint, which can follow a delivery and always counts.
-async fn record_delivery(
+pub(crate) async fn record_delivery(
     state: &AppState,
     channel: Channel,
     provider_id: &str,

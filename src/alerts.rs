@@ -58,6 +58,12 @@ struct ClientBalances {
     sms_critical_at: i64,
     email_warning_at: i64,
     email_critical_at: i64,
+    whatsapp_credits: i64,
+    whatsapp_warning_at: i64,
+    whatsapp_critical_at: i64,
+    whatsapp_alert_level: String,
+    /// Has it ever bought or used WhatsApp credits? (No alerts otherwise.)
+    uses_whatsapp: bool,
     sms_alert_level: String,
     email_alert_level: String,
 }
@@ -72,12 +78,19 @@ pub async fn check_all_clients(state: &AppState) -> Result<(), AppError> {
                 sms_credits + sms_credit_limit AS sms_credits,
                 email_credits + email_credit_limit AS email_credits,
                 sms_warning_at, sms_critical_at, email_warning_at, email_critical_at,
-                sms_alert_level, email_alert_level
+                sms_alert_level, email_alert_level,
+                whatsapp_credits, whatsapp_warning_at, whatsapp_critical_at, whatsapp_alert_level,
+                EXISTS (SELECT 1 FROM credit_transactions t
+                        WHERE t.client_id = clients.id AND t.channel = 'whatsapp') AS uses_whatsapp
          FROM clients
          WHERE is_active
            AND (sms_credits + sms_credit_limit <= sms_warning_at
                 OR email_credits + email_credit_limit <= email_warning_at
-                OR sms_alert_level <> 'none' OR email_alert_level <> 'none')",
+                OR (whatsapp_credits <= whatsapp_warning_at AND EXISTS (
+                        SELECT 1 FROM credit_transactions t
+                        WHERE t.client_id = clients.id AND t.channel = 'whatsapp'))
+                OR sms_alert_level <> 'none' OR email_alert_level <> 'none'
+                OR whatsapp_alert_level <> 'none')",
     )
     .fetch_all(&state.db)
     .await?;
@@ -93,6 +106,24 @@ pub async fn check_all_clients(state: &AppState) -> Result<(), AppError> {
             sms_level,
         )
         .await?;
+
+        // WhatsApp: only for companies that have used it (most won't have).
+        if c.uses_whatsapp {
+            let whatsapp_level = level_for(
+                c.whatsapp_credits,
+                c.whatsapp_warning_at,
+                c.whatsapp_critical_at,
+            );
+            update_level(
+                state,
+                c,
+                Channel::Whatsapp,
+                c.whatsapp_credits,
+                &c.whatsapp_alert_level,
+                whatsapp_level,
+            )
+            .await?;
+        }
 
         let email_level = level_for(c.email_credits, c.email_warning_at, c.email_critical_at);
         update_level(

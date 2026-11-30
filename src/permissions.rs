@@ -202,10 +202,13 @@ pub enum ClientPermission {
     /// Add and verify the company's own email sending domains.
     #[serde(rename = "domains:manage")]
     DomainsManage,
+    /// Send WhatsApp template messages (and submit templates for approval).
+    #[serde(rename = "whatsapp:send")]
+    WhatsappSend,
 }
 
 impl ClientPermission {
-    pub const ALL: [ClientPermission; 16] = [
+    pub const ALL: [ClientPermission; 17] = [
         ClientPermission::AccountRead,
         ClientPermission::AccountSettingsUpdate,
         ClientPermission::TransactionsRead,
@@ -222,6 +225,7 @@ impl ClientPermission {
         ClientPermission::WebhooksManage,
         ClientPermission::SenderIdsManage,
         ClientPermission::DomainsManage,
+        ClientPermission::WhatsappSend,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -242,6 +246,7 @@ impl ClientPermission {
             ClientPermission::WebhooksManage => "webhooks:manage",
             ClientPermission::SenderIdsManage => "sender_ids:manage",
             ClientPermission::DomainsManage => "domains:manage",
+            ClientPermission::WhatsappSend => "whatsapp:send",
         }
     }
 
@@ -262,7 +267,8 @@ impl ClientPermission {
             | ClientPermission::BatchesRead
             | ClientPermission::StatsRead
             | ClientPermission::ContactsManage
-            | ClientPermission::TemplatesManage => true,
+            | ClientPermission::TemplatesManage
+            | ClientPermission::WhatsappSend => true,
             // Spending money is for people, never for software keys.
             // Webhooks too: a leaked key must not be able to redirect every
             // delivery event (with phone numbers) to an attacker's server.
@@ -300,6 +306,7 @@ impl ClientRole {
             P::WebhooksManage => matches!(self, Owner | Admin | Developer),
             P::SenderIdsManage => matches!(self, Owner | Admin),
             P::DomainsManage => matches!(self, Owner | Admin | Developer),
+            P::WhatsappSend => matches!(self, Owner | Admin | Developer | Sender),
         }
     }
 
@@ -385,7 +392,7 @@ pub mod perm {
         AccountRead, AccountSettingsUpdate, TransactionsRead, NotificationsRead,
         UsersManage, ApiKeysManage, SmsSend, EmailSend, BatchesRead,
         TopUpsCreate, StatsRead, ContactsManage, TemplatesManage, WebhooksManage,
-        SenderIdsManage, DomainsManage,
+        SenderIdsManage, DomainsManage, WhatsappSend,
     );
 }
 

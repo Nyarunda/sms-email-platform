@@ -38,6 +38,7 @@ use uuid::Uuid;
 use crate::models::Channel;
 use crate::providers::{EmailProvider, FailureKind, SendError, SmsProvider};
 use crate::secrets::SecretBox;
+use crate::whatsapp::WhatsappProvider;
 
 /// How long a loaded account list is trusted before re-reading it.
 const RELOAD_EVERY: Duration = Duration::from_secs(30);
@@ -126,6 +127,7 @@ struct Snapshot {
     loaded_at: Option<Instant>,
     sms: Vec<Route<SmsProvider>>,
     email: Vec<Route<EmailProvider>>,
+    whatsapp: Vec<Route<WhatsappProvider>>,
     /// Accounts that couldn't be built (missing setting, undecryptable secret).
     problems: HashMap<Uuid, String>,
 }
@@ -144,6 +146,8 @@ pub struct AccountHealth {
 pub struct ProviderRouter {
     fallback_sms: Arc<SmsProvider>,
     fallback_email: Arc<EmailProvider>,
+    /// WhatsApp has no environment-variable provider: only admin accounts.
+    fallback_whatsapp: Arc<WhatsappProvider>,
     snapshot: RwLock<Arc<Snapshot>>,
     /// Only one reload at a time.
     reload_lock: tokio::sync::Mutex<()>,
@@ -169,6 +173,7 @@ impl ProviderRouter {
         ProviderRouter {
             fallback_sms,
             fallback_email,
+            fallback_whatsapp: Arc::new(WhatsappProvider::NotConfigured),
             snapshot: RwLock::new(Arc::new(Snapshot::default())),
             reload_lock: tokio::sync::Mutex::new(()),
             stale: AtomicBool::new(true),
@@ -222,6 +227,7 @@ impl ProviderRouter {
                     loaded_at: Some(Instant::now()),
                     sms: snapshot.sms.iter().map(Route::clone_route).collect(),
                     email: snapshot.email.iter().map(Route::clone_route).collect(),
+                    whatsapp: snapshot.whatsapp.iter().map(Route::clone_route).collect(),
                     problems: snapshot.problems.clone(),
                 }
             }
@@ -241,7 +247,7 @@ impl ProviderRouter {
     async fn load(&self, db: &PgPool, secrets: &SecretBox) -> Result<Snapshot, sqlx::Error> {
         let rows: Vec<(Uuid, String, String, String, Value, Option<String>)> = sqlx::query_as(
             "SELECT id, name, channel, kind, settings, secret_encrypted
-             FROM provider_accounts WHERE is_enabled AND channel IN ('sms', 'email')
+             FROM provider_accounts WHERE is_enabled AND channel IN ('sms', 'email', 'whatsapp')
              ORDER BY priority, created_at",
         )
         .fetch_all(db)
@@ -281,6 +287,17 @@ impl ProviderRouter {
                 },
                 "email" => match EmailProvider::from_account(&kind, &settings, &secret).await {
                     Ok(provider) => snapshot.email.push(Route {
+                        account_id: id,
+                        name,
+                        provider: Arc::new(provider),
+                        breaker,
+                    }),
+                    Err(problem) => {
+                        snapshot.problems.insert(id, problem);
+                    }
+                },
+                "whatsapp" => match WhatsappProvider::from_account(&kind, &settings, &secret) {
+                    Ok(provider) => snapshot.whatsapp.push(Route {
                         account_id: id,
                         name,
                         provider: Arc::new(provider),
@@ -368,6 +385,45 @@ impl ProviderRouter {
         .await
     }
 
+    /// Sends one WhatsApp template message.
+    pub async fn send_whatsapp(
+        &self,
+        db: &PgPool,
+        secrets: &SecretBox,
+        to: &str,
+        template: &str,
+        language: &str,
+        params: &[String],
+    ) -> Delivery {
+        let snapshot = self.fresh(db, secrets).await;
+        if snapshot.whatsapp.is_empty() {
+            return Delivery {
+                result: self
+                    .fallback_whatsapp
+                    .send_template(to, template, language, params)
+                    .await,
+                account_id: None,
+            };
+        }
+        try_in_order(&snapshot.whatsapp, |provider| async move {
+            provider.send_template(to, template, language, params).await
+        })
+        .await
+    }
+
+    /// The WhatsApp account templates are registered with (the first one).
+    pub async fn primary_whatsapp(
+        &self,
+        db: &PgPool,
+        secrets: &SecretBox,
+    ) -> (Option<Uuid>, Arc<WhatsappProvider>) {
+        let snapshot = self.fresh(db, secrets).await;
+        match snapshot.whatsapp.first() {
+            Some(route) => (Some(route.account_id), route.provider.clone()),
+            None => (None, self.fallback_whatsapp.clone()),
+        }
+    }
+
     /// The email provider that holds companies' sending domains: the first
     /// working email account, else the environment fallback. (A domain is
     /// verified in ONE provider account; backups need it added there too.)
@@ -424,6 +480,7 @@ impl ProviderRouter {
         match channel {
             Channel::Sms => snapshot.sms.iter().map(|r| r.account_id).collect(),
             Channel::Email => snapshot.email.iter().map(|r| r.account_id).collect(),
+            Channel::Whatsapp => snapshot.whatsapp.iter().map(|r| r.account_id).collect(),
         }
     }
 }
