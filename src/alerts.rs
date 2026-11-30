@@ -38,6 +38,10 @@ pub async fn run(state: AppState, mut stop: watch::Receiver<bool>) {
         if let Err(err) = crate::routes::sender_ids::check_expiries(&state).await {
             error!("sender ID expiry check failed: {err:?}");
         }
+        // Postpaid: last month's invoices, and reminders for overdue ones.
+        if let Err(err) = crate::routes::invoices::run_billing(&state).await {
+            error!("invoice run failed: {err:?}");
+        }
         sleep_or_stop(&mut stop, CHECK_EVERY).await;
     }
     info!("balance alert checker stopped");
@@ -62,13 +66,17 @@ struct ClientBalances {
 pub async fn check_all_clients(state: &AppState) -> Result<(), AppError> {
     // Only load clients that are low now, or were low last time we checked.
     let clients: Vec<ClientBalances> = sqlx::query_as(
+        // For postpaid companies "credits" here means what they can still
+        // use: their balance plus their credit limit (0 for prepaid).
         "SELECT id, name, contact_email,
-                sms_credits, email_credits,
+                sms_credits + sms_credit_limit AS sms_credits,
+                email_credits + email_credit_limit AS email_credits,
                 sms_warning_at, sms_critical_at, email_warning_at, email_critical_at,
                 sms_alert_level, email_alert_level
          FROM clients
          WHERE is_active
-           AND (sms_credits <= sms_warning_at OR email_credits <= email_warning_at
+           AND (sms_credits + sms_credit_limit <= sms_warning_at
+                OR email_credits + email_credit_limit <= email_warning_at
                 OR sms_alert_level <> 'none' OR email_alert_level <> 'none')",
     )
     .fetch_all(&state.db)

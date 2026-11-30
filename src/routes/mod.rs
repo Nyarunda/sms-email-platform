@@ -13,6 +13,7 @@ mod admin;
 mod api_keys;
 mod contacts;
 mod delivery;
+pub mod invoices;
 mod messages;
 pub mod payments;
 mod pricing;
@@ -94,6 +95,8 @@ pub fn public_router(state: AppState) -> Router {
             "/v1/sender-ids/{id}/default",
             post(sender_ids::make_default),
         )
+        .route("/v1/invoices", get(invoices::list_invoices))
+        .route("/v1/invoices/{id}", get(invoices::get_invoice))
         .route("/v1/pricing", get(pricing::price_list))
         .route("/v1/pricing/quote", get(pricing::quote))
         .route("/v1/sms", post(messages::send_sms))
@@ -258,6 +261,11 @@ pub fn admin_router(state: AppState) -> Router {
             "/admin/providers/{id}/register-ipn",
             post(providers::register_ipn),
         )
+        // ---- Postpaid billing ----
+        .route("/admin/clients/{id}/billing", put(invoices::set_billing))
+        .route("/admin/invoices", get(invoices::admin_list_invoices))
+        .route("/admin/invoices/{id}/mark-paid", post(invoices::mark_paid))
+        .route("/admin/invoices/{id}/void", post(invoices::void_invoice))
         // ---- Prices ----
         .route("/admin/pricing", get(pricing::admin_price_list))
         .route("/admin/pricing/{channel}", put(pricing::set_tiers))
