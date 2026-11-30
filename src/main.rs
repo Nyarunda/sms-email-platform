@@ -102,6 +102,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         sms_email_platform::routes::payments::run_reconciler(state.clone(), stop_rx.clone()),
     ));
     background.push(tokio::spawn(webhooks::run(state.clone(), stop_rx.clone())));
+    // SMTP submission for software that sends email by SMTP (off unless
+    // configured). It refuses to start without a TLS certificate.
+    if !state.config.smtp_bind_address.is_empty() {
+        let tls = sms_email_platform::smtp::load_tls(
+            &state.config.smtp_tls_cert_path,
+            &state.config.smtp_tls_key_path,
+        )
+        .map_err(|why| format!("SMTP: {why} (set SMTP_TLS_CERT_PATH and SMTP_TLS_KEY_PATH)"))?;
+        let listener = TcpListener::bind(&state.config.smtp_bind_address).await?;
+        background.push(tokio::spawn(sms_email_platform::smtp::serve(
+            listener,
+            state.clone(),
+            tls,
+            sms_email_platform::smtp::Settings {
+                hostname: state.config.smtp_hostname.clone(),
+                max_message_bytes: state.config.smtp_max_message_bytes,
+            },
+            stop_rx.clone(),
+        )));
+    }
     // SMPP for companies whose software speaks it (off unless configured).
     if !state.config.smpp_bind_address.is_empty() {
         let listener = TcpListener::bind(&state.config.smpp_bind_address).await?;

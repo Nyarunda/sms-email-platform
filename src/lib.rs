@@ -31,6 +31,7 @@ pub mod security;
 pub mod sending;
 pub mod smpp;
 pub mod sms_segments;
+pub mod smtp;
 pub mod templating;
 pub mod timestamp;
 pub mod totp;

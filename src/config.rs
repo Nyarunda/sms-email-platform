@@ -13,6 +13,14 @@ pub struct Config {
     pub admin_bind_address: String,
     /// SMPP server address, e.g. 0.0.0.0:2775. Empty = SMPP off.
     pub smpp_bind_address: String,
+    /// SMTP submission server, e.g. 0.0.0.0:587. Empty = off.
+    pub smtp_bind_address: String,
+    /// Our name in the SMTP greeting (the host customers type in).
+    pub smtp_hostname: String,
+    /// PEM certificate chain and private key for STARTTLS (required for SMTP).
+    pub smtp_tls_cert_path: String,
+    pub smtp_tls_key_path: String,
+    pub smtp_max_message_bytes: usize,
     pub db_max_connections: u32,
 
     /// First-run only: if there are NO staff accounts yet, an owner is
@@ -140,6 +148,12 @@ impl Config {
             bind_address: optional("BIND_ADDRESS", "0.0.0.0:8080"),
             admin_bind_address: optional("ADMIN_BIND_ADDRESS", "127.0.0.1:8081"),
             smpp_bind_address: optional("SMPP_BIND_ADDRESS", ""),
+            smtp_bind_address: optional("SMTP_BIND_ADDRESS", ""),
+            smtp_hostname: optional("SMTP_HOSTNAME", "localhost"),
+            smtp_tls_cert_path: optional("SMTP_TLS_CERT_PATH", ""),
+            smtp_tls_key_path: optional("SMTP_TLS_KEY_PATH", ""),
+            // Under the HTTP API's 2 MB body limit, like POST /v1/email.
+            smtp_max_message_bytes: number::<usize>("SMTP_MAX_MESSAGE_BYTES", 1_000_000)?,
             bootstrap_owner_email: std::env::var("BOOTSTRAP_OWNER_EMAIL").ok(),
             bootstrap_owner_password: std::env::var("BOOTSTRAP_OWNER_PASSWORD").ok(),
             db_max_connections: number("DB_MAX_CONNECTIONS", 30)?,
@@ -411,6 +425,11 @@ impl Config {
             bind_address: "127.0.0.1:0".into(),
             admin_bind_address: "127.0.0.1:0".into(),
             smpp_bind_address: String::new(),
+            smtp_bind_address: String::new(),
+            smtp_hostname: "localhost".into(),
+            smtp_tls_cert_path: String::new(),
+            smtp_tls_key_path: String::new(),
+            smtp_max_message_bytes: 1_000_000,
             bootstrap_owner_email: None,
             bootstrap_owner_password: None,
             db_max_connections: 5,

@@ -587,6 +587,28 @@ failures per 15 minutes), binds per account, messages per second (`ESME_RTHROTTL
 bind and 90 s idle. Deactivating an account or resetting its password ends its sessions
 within 30 s. Not supported: data_sm, query_sm, replace_sm, cancel_sm, inbound SMS over SMPP.
 
+## 6l. SMTP (send email from any software, no code)
+
+Most software can already send mail through an SMTP server: WordPress, Laravel, Django,
+Rails, PHPMailer, Nodemailer, ERPs. Turn it on with `SMTP_BIND_ADDRESS=0.0.0.0:587`,
+`SMTP_HOSTNAME` and a certificate for that name (`SMTP_TLS_CERT_PATH`, `SMTP_TLS_KEY_PATH`,
+e.g. Let's Encrypt). Customers then enter:
+
+| Setting | Value |
+|---|---|
+| Host / port | `SMTP_HOSTNAME`, 587 |
+| Encryption | STARTTLS (required before logging in) |
+| Username | `apikey` |
+| Password | an API key with `email:send` |
+
+Each message is treated exactly like `POST /v1/email`: one credit per recipient (repeats
+counted once, at most 100 per message), the From address must be on a verified sending
+domain, opt-outs and bounces are skipped, the approval rule applies, and it goes out through
+the normal queue, retries and failover. Messages are read as MIME (text and HTML parts,
+quoted-printable, base64, encoded subjects). Attachments are refused with a clear error
+rather than dropped. Out of credits gives a temporary error (`452`) so the software retries
+later. Failed logins count against the address like failed HTTP logins.
+
 ## 7. Selling credits with M-Pesa
 
 Companies buy credits themselves (`POST /v1/topups/mpesa`): they get the M-Pesa PIN

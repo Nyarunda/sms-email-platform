@@ -9670,3 +9670,322 @@ async fn remaining_endpoints_work(pool: PgPool) {
         StatusCode::NOT_FOUND
     );
 }
+
+// ===========================================================================
+// 37. SMTP submission
+// ===========================================================================
+
+mod smtp_client {
+    use std::sync::Arc;
+    use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+    use tokio::net::TcpStream;
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+    use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+
+    pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+    impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+
+    pub struct Client {
+        conn: Option<BufReader<Box<dyn Io>>>,
+    }
+
+    pub const CERT: &[u8] = include_bytes!("fixtures/smtp-test-cert.pem");
+    pub const KEY: &[u8] = include_bytes!("fixtures/smtp-test-key.pem");
+
+    impl Client {
+        pub async fn connect(address: std::net::SocketAddr) -> (Client, String) {
+            let socket = TcpStream::connect(address).await.unwrap();
+            let mut client = Client {
+                conn: Some(BufReader::new(Box::new(socket))),
+            };
+            let greeting = client.read_reply().await;
+            (client, greeting)
+        }
+
+        /// One whole reply (multi-line replies joined with \n).
+        pub async fn read_reply(&mut self) -> String {
+            let conn = self.conn.as_mut().unwrap();
+            let mut lines = Vec::new();
+            loop {
+                let mut line = String::new();
+                let read = tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    conn.read_line(&mut line),
+                )
+                .await
+                .expect("no SMTP reply within 10 seconds")
+                .unwrap();
+                if read == 0 {
+                    return lines.join("\n");
+                }
+                let line = line.trim_end().to_string();
+                let more = line.as_bytes().get(3) == Some(&b'-');
+                lines.push(line);
+                if !more {
+                    return lines.join("\n");
+                }
+            }
+        }
+
+        pub async fn send_raw(&mut self, text: &str) {
+            let conn = self.conn.as_mut().unwrap().get_mut();
+            conn.write_all(text.as_bytes()).await.unwrap();
+            conn.flush().await.unwrap();
+        }
+
+        pub async fn cmd(&mut self, line: &str) -> String {
+            self.send_raw(&format!("{line}\r\n")).await;
+            self.read_reply().await
+        }
+
+        pub async fn starttls(&mut self) {
+            assert!(self.cmd("STARTTLS").await.starts_with("220"));
+            let plain = self.conn.take().unwrap().into_inner();
+            let mut roots = RootCertStore::empty();
+            roots
+                .add(CertificateDer::from_pem_slice(CERT).unwrap())
+                .unwrap();
+            let config = ClientConfig::builder_with_provider(Arc::new(
+                tokio_rustls::rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+            let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+                .connect(ServerName::try_from("localhost").unwrap(), plain)
+                .await
+                .unwrap();
+            self.conn = Some(BufReader::new(Box::new(tls)));
+        }
+    }
+
+    pub fn plain_auth(key: &str) -> String {
+        use base64::Engine;
+        let raw = format!("\0apikey\0{key}");
+        format!(
+            "AUTH PLAIN {}",
+            base64::engine::general_purpose::STANDARD.encode(raw)
+        )
+    }
+}
+
+#[sqlx::test]
+async fn smtp_submission_sends_like_the_api(pool: PgPool) {
+    use smtp_client::{plain_auth, Client, CERT, KEY};
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let other = app.create_company("Other").await;
+    // Acme has a verified sending domain.
+    sqlx::query("INSERT INTO email_domains (client_id, domain, status) VALUES ($1::uuid, 'acme.co.ke', 'verified')")
+        .bind(&company.id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    // A key that can't send email.
+    let r = app
+        .public(
+            "POST",
+            "/v1/api-keys",
+            Some(&company.owner),
+            Some(json!({ "name": "reader", "scopes": ["account:read"] })),
+        )
+        .await;
+    let reader_key = r.body["api_key"].as_str().unwrap().to_string();
+
+    let tls = sms_email_platform::smtp::tls_config(
+        vec![CertificateDer::from_pem_slice(CERT).unwrap()],
+        PrivateKeyDer::from_pem_slice(KEY).unwrap(),
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let server = tokio::spawn(sms_email_platform::smtp::serve(
+        listener,
+        app.state.clone(),
+        tls,
+        sms_email_platform::smtp::Settings {
+            hostname: "smtp.test".into(),
+            max_message_bytes: 20_000,
+        },
+        stop_rx,
+    ));
+
+    let (mut c, greeting) = Client::connect(address).await;
+    assert!(greeting.starts_with("220 smtp.test"), "{greeting}");
+    let ehlo = c.cmd("EHLO client.test").await;
+    assert!(
+        ehlo.contains("STARTTLS") && !ehlo.contains("AUTH"),
+        "no login offered before TLS: {ehlo}"
+    );
+    // Logging in or sending before TLS is refused.
+    assert!(c.cmd(&plain_auth(&company.key)).await.starts_with("530"));
+    assert!(c
+        .cmd("MAIL FROM:<billing@acme.co.ke>")
+        .await
+        .starts_with("530"));
+
+    c.starttls().await;
+    assert!(
+        c.cmd("MAIL FROM:<billing@acme.co.ke>")
+            .await
+            .starts_with("503"),
+        "EHLO again after TLS"
+    );
+    let ehlo = c.cmd("EHLO client.test").await;
+    assert!(
+        ehlo.contains("AUTH PLAIN LOGIN") && ehlo.contains("SIZE 20000"),
+        "{ehlo}"
+    );
+    assert!(
+        c.cmd("MAIL FROM:<billing@acme.co.ke>")
+            .await
+            .starts_with("530"),
+        "login first"
+    );
+    assert!(c.cmd(&plain_auth("sk_live_wrong")).await.starts_with("535"));
+    assert!(
+        c.cmd(&plain_auth(&reader_key)).await.starts_with("535"),
+        "needs email:send"
+    );
+    assert!(c.cmd(&plain_auth(&company.key)).await.starts_with("235"));
+
+    // No credits yet: a temporary failure, so the sender's software retries later.
+    let message = concat!(
+        "From: \"Acme Billing\" <billing@acme.co.ke>\r\n",
+        "To: jane@example.com\r\n",
+        "Subject: =?UTF-8?Q?Your_receipt?=\r\n",
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: multipart/alternative; boundary=\"zz\"\r\n",
+        "\r\n",
+        "--zz\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nThanks for paying KES 500.\r\n",
+        "..A line that started with a dot\r\n",
+        "--zz\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Thanks for paying <b>KES 500</b>.</p>\r\n",
+        "--zz--\r\n",
+        ".\r\n",
+    );
+    let send_message = async |c: &mut Client, from: &str, to: &[&str], body: &str| -> String {
+        assert!(c
+            .cmd(&format!("MAIL FROM:<{from}>"))
+            .await
+            .starts_with("250"));
+        for rcpt in to {
+            assert!(c.cmd(&format!("RCPT TO:<{rcpt}>")).await.starts_with("250"));
+        }
+        assert!(c.cmd("DATA").await.starts_with("354"));
+        c.send_raw(body).await;
+        c.read_reply().await
+    };
+    let r = send_message(
+        &mut c,
+        "billing@acme.co.ke",
+        &["jane@example.com", "Jane@Example.com", "joe@example.com"],
+        message,
+    )
+    .await;
+    assert!(r.starts_with("452 4.3.1"), "{r}");
+
+    app.top_up(&company.id, "email", 10).await;
+    let r = send_message(
+        &mut c,
+        "billing@acme.co.ke",
+        &["jane@example.com", "Jane@Example.com", "joe@example.com"],
+        message,
+    )
+    .await;
+    assert!(r.starts_with("250 2.0.0 Queued as "), "{r}");
+    assert_eq!(
+        app.balance(&company.id, Channel::Email).await,
+        8,
+        "two recipients (one repeated)"
+    );
+    let (from, subject, body, html): (Option<String>, Option<String>, String, Option<String>) =
+        sqlx::query_as(
+            "SELECT from_address, subject, body, body_html FROM batches WHERE channel = 'email'",
+        )
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(from.as_deref(), Some("billing@acme.co.ke"));
+    assert_eq!(subject.as_deref(), Some("Your receipt"));
+    assert_eq!(
+        body,
+        "Thanks for paying KES 500.\r\n.A line that started with a dot"
+    );
+    assert_eq!(
+        html.as_deref(),
+        Some("<p>Thanks for paying <b>KES 500</b>.</p>")
+    );
+    // Delivered by the normal email worker.
+    assert_eq!(
+        worker::run_once(&app.state, Channel::Email).await.unwrap(),
+        2
+    );
+
+    // A From address on a domain that isn't theirs is refused.
+    let spoof = message.replace("billing@acme.co.ke", "ceo@bank.example");
+    let r = send_message(&mut c, "ceo@bank.example", &["jane@example.com"], &spoof).await;
+    assert!(r.starts_with("550 5.7.1"), "{r}");
+    // Attachments are refused, not silently dropped.
+    let with_pdf = concat!(
+        "From: billing@acme.co.ke\r\nSubject: Invoice\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n",
+        "--b\r\nContent-Type: text/plain\r\n\r\nSee attached.\r\n",
+        "--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=i.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0=\r\n",
+        "--b--\r\n.\r\n",
+    );
+    let r = send_message(
+        &mut c,
+        "billing@acme.co.ke",
+        &["jane@example.com"],
+        with_pdf,
+    )
+    .await;
+    assert!(r.starts_with("554 5.6.1"), "{r}");
+    // Too big.
+    let huge = format!(
+        "From: billing@acme.co.ke\r\nSubject: big\r\n\r\n{}\r\n.\r\n",
+        vec!["x".repeat(990); 25].join("\r\n")
+    );
+    let r = send_message(&mut c, "billing@acme.co.ke", &["jane@example.com"], &huge).await;
+    assert!(r.starts_with("552"), "{r}");
+    // Bad recipients and commands out of order.
+    assert!(c.cmd("RCPT TO:<jane@example.com>").await.starts_with("503"));
+    assert!(c
+        .cmd("MAIL FROM:<billing@acme.co.ke>")
+        .await
+        .starts_with("250"));
+    assert!(c.cmd("RCPT TO:<not an address>").await.starts_with("501"));
+    assert!(c.cmd("RSET").await.starts_with("250"));
+    assert!(c.cmd("DATA").await.starts_with("503"));
+    assert!(c.cmd("QUIT").await.starts_with("221"));
+
+    // AUTH LOGIN works too; another company's key can't use Acme's domain.
+    let (mut d, _) = Client::connect(address).await;
+    d.cmd("EHLO client.test").await;
+    d.starttls().await;
+    d.cmd("EHLO client.test").await;
+    use base64::Engine;
+    let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+    assert!(d.cmd("AUTH LOGIN").await.starts_with("334"));
+    assert!(d.cmd(&b64("apikey")).await.starts_with("334"));
+    assert!(d.cmd(&b64(&other.key)).await.starts_with("235"));
+    app.top_up(&other.id, "email", 5).await;
+    let r = send_message(&mut d, "billing@acme.co.ke", &["jane@example.com"], message).await;
+    assert!(r.starts_with("550 5.7.1"), "{r}");
+
+    // Text sent after STARTTLS but before the handshake: refused (injection).
+    let (mut e, _) = Client::connect(address).await;
+    e.cmd("EHLO x").await;
+    e.send_raw("STARTTLS\r\nMAIL FROM:<billing@acme.co.ke>\r\n")
+        .await;
+    let r = e.read_reply().await;
+    assert!(r.starts_with("554") || r.starts_with("220"), "{r}");
+
+    stop_tx.send(true).unwrap();
+    server.await.unwrap();
+}
