@@ -83,8 +83,8 @@ pub async fn create_client(
     .await?;
 
     let owner_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO client_users (client_id, email, name, password_hash, role, must_change_password)
-         VALUES ($1, $2, $3, $4, 'owner', TRUE) RETURNING id",
+        "INSERT INTO client_users (client_id, email, name, password_hash, role, must_change_password, email_verified_at)
+         VALUES ($1, $2, $3, $4, 'owner', TRUE, now()) RETURNING id",
     )
     .bind(client_id)
     .bind(&owner_email)

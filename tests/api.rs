@@ -6793,3 +6793,149 @@ async fn postpaid_usage_is_invoiced_monthly_and_restored_when_paid(pool: PgPool)
         .await;
     assert!(statement.body.to_string().contains("invoice:INV-"));
 }
+
+// ===========================================================================
+// 27. Self-service sign-up
+// ===========================================================================
+
+/// Plants a known verification token for a user (the real one is only emailed).
+async fn plant_verification_token(app: &TestApp, email: &str, token: &str, valid: &str) {
+    sqlx::query(&format!(
+        "INSERT INTO email_verifications (token_hash, user_id, expires_at)
+         SELECT $1, id, now() + interval '{valid}' FROM client_users WHERE lower(email) = $2"
+    ))
+    .bind(sms_email_platform::auth::hash_token(token))
+    .bind(email)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test]
+async fn sign_up_then_verify_email_then_log_in(pool: PgPool) {
+    let mut config = Config::test_defaults();
+    config.signup_free_sms_credits = 20;
+    let app = TestApp::with(pool, config, SmsProvider::Console, EmailProvider::Console).await;
+    let email = "founder@newco.test";
+    let password = "a-long-new-passphrase-1";
+    let r = app
+        .public("POST", "/v1/signup", None, Some(json!({
+            "company_name": "NewCo", "owner_name": "Founder", "email": email, "password": password })))
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM clients WHERE signed_up_via = 'self'")
+            .await,
+        1
+    );
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM email_verifications").await,
+        1,
+        "a link was sent"
+    );
+
+    // Not verified yet: the right password gets a clear message, not a session.
+    let login = || {
+        app.public(
+            "POST",
+            "/v1/auth/login",
+            None,
+            Some(json!({ "email": email, "password": password })),
+        )
+    };
+    let r = login().await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert!(r.body.to_string().contains("verify your email"));
+
+    let verify = |token: &str| {
+        app.public(
+            "POST",
+            "/v1/signup/verify",
+            None,
+            Some(json!({ "token": token })),
+        )
+    };
+    assert_eq!(verify("ver_wrong").await.status, StatusCode::BAD_REQUEST);
+    plant_verification_token(&app, email, "ver_expired", "-1 hour").await;
+    assert_eq!(verify("ver_expired").await.status, StatusCode::BAD_REQUEST);
+    plant_verification_token(&app, email, "ver_good", "1 hour").await;
+    let r = verify("ver_good").await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(
+        verify("ver_good").await.status,
+        StatusCode::BAD_REQUEST,
+        "links work once"
+    );
+
+    let r = login().await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let token = r.body["token"].as_str().unwrap().to_string();
+    let me = app.public("GET", "/v1/me", Some(&token), None).await;
+    assert_eq!(me.body["actor"]["role"], "owner");
+    let account = app.public("GET", "/v1/account", Some(&token), None).await;
+    assert_eq!(
+        account.body["sms_credits"], 20,
+        "starter credits after verifying"
+    );
+}
+
+#[sqlx::test]
+async fn sign_up_never_reveals_who_has_an_account(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    app.create_company("Acme").await;
+    let existing: String = sqlx::query_scalar("SELECT email FROM client_users LIMIT 1")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let before = app.count("SELECT COUNT(*) FROM clients").await;
+    let r = app
+        .public("POST", "/v1/signup", None, Some(json!({
+            "company_name": "Copycat", "owner_name": "X", "email": existing, "password": "another-long-passphrase" })))
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::ACCEPTED,
+        "same answer as a new sign-up"
+    );
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM clients").await,
+        before,
+        "nothing created"
+    );
+
+    let r = app
+        .public(
+            "POST",
+            "/v1/signup/resend",
+            None,
+            Some(json!({ "email": "nobody@nowhere.test" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED);
+
+    for bad in [
+        json!({ "company_name": "X", "owner_name": "Y", "email": "not-an-email", "password": "a-long-new-passphrase-1" }),
+        json!({ "company_name": "X", "owner_name": "Y", "email": "a@b.test", "password": "short" }),
+        json!({ "company_name": "", "owner_name": "Y", "email": "a@b.test", "password": "a-long-new-passphrase-1" }),
+    ] {
+        assert_eq!(
+            app.public("POST", "/v1/signup", None, Some(bad.clone()))
+                .await
+                .status,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+}
+
+#[sqlx::test]
+async fn sign_up_can_be_switched_off(pool: PgPool) {
+    let mut config = Config::test_defaults();
+    config.self_signup = false;
+    let app = TestApp::with(pool, config, SmsProvider::Console, EmailProvider::Console).await;
+    let r = app
+        .public("POST", "/v1/signup", None, Some(json!({
+            "company_name": "NewCo", "owner_name": "F", "email": "f@n.test", "password": "a-long-new-passphrase-1" })))
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}

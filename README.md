@@ -441,6 +441,16 @@ is more than 5 minutes old. Non-2xx answers are retried for about 8 hours. URLs 
 public HTTPS addresses (private and cloud-metadata addresses are refused, and redirects
 are not followed).
 
+## 6d. Self-service sign-up
+
+Companies can open their own account: `POST /v1/signup` with `company_name`,
+`owner_name`, `email` and `password`. We email a link (`{PUBLIC_BASE_URL}/verify-email?token=...`;
+your website posts the token to `POST /v1/signup/verify`), and logging in works once it's
+clicked. `POST /v1/signup/resend` sends a new link. The replies never reveal whether an
+address already has an account. Set `SELF_SIGNUP=false` to close sign-up, and
+`SIGNUP_FREE_SMS_CREDITS` / `SIGNUP_FREE_EMAIL_CREDITS` to give starter credits on
+verification (default 0).
+
 ## 7. Selling credits with M-Pesa
 
 Companies buy credits themselves (`POST /v1/topups/mpesa`): they get the M-Pesa PIN

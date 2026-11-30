@@ -20,6 +20,7 @@ mod pricing;
 pub(crate) mod providers;
 mod send;
 pub mod sender_ids;
+mod signup;
 pub mod staff;
 mod stats;
 mod templates;
@@ -55,6 +56,9 @@ pub fn public_router(state: AppState) -> Router {
     let routes = Router::new()
         .route("/health", get(health))
         // ---- Login (company users) ----
+        .route("/v1/signup", post(signup::signup))
+        .route("/v1/signup/verify", post(signup::verify))
+        .route("/v1/signup/resend", post(signup::resend))
         .route("/v1/auth/login", post(users::login))
         .route("/v1/auth/logout", post(users::logout))
         .route("/v1/auth/change-password", post(users::change_password))
