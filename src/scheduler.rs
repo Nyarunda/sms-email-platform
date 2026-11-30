@@ -203,12 +203,20 @@ async fn run_one(
             )))
         }
     };
-    let batch = match sending::resolve(state, due.client_id, &spec).await {
+    let mut batch = match sending::resolve(state, due.client_id, &spec).await {
         Ok(batch) => batch,
         Err(AppError::NotFound(why)) => return Ok(Outcome::Broken(why)),
         Err(AppError::BadRequest(why)) => return Ok(Outcome::Skipped(why)),
         Err(other) => return Err(other),
     };
+    batch.hold = crate::routes::approvals::hold_for_schedule(
+        state,
+        due.client_id,
+        due.created_by_user,
+        due.created_by_key,
+        batch.messages.len(),
+    )
+    .await?;
     let key = format!("schedule:{}:{run_number}", due.id);
     match sending::queue_batch(state, due.client_id, Some(key), batch).await {
         Ok(response) => {

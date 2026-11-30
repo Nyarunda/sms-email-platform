@@ -80,6 +80,15 @@ pub struct NewBatch {
     pub body: String,
     pub body_html: Option<String>,
     pub messages: Vec<NewMessage>,
+    /// Some = held until someone approves it (see routes/approvals.rs).
+    pub hold: Option<Hold>,
+}
+
+/// Who submitted a batch that waits for approval.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Hold {
+    pub user_id: Option<Uuid>,
+    pub key_id: Option<Uuid>,
 }
 
 /// Charges the credits and queues the messages. Returns the API response.
@@ -202,7 +211,9 @@ pub async fn queue_batch(
     //    company can never be booked into the same slot.
     //    URGENT messages (one-time codes, auto-replies) skip this: they're
     //    due right away, ahead of the company's own paced bulk sends.
-    let (start, rate): (crate::timestamp::Timestamp, f64) = if batch.urgent {
+    //    HELD batches (waiting for approval) aren't booked yet: approval does it.
+    let (start, rate): (crate::timestamp::Timestamp, f64) = if batch.urgent || batch.hold.is_some()
+    {
         sqlx::query_as("SELECT now(), 1000000000::float8")
             .fetch_one(&mut *tx)
             .await?
@@ -267,6 +278,32 @@ pub async fn queue_batch(
     .execute(&mut *tx)
     .await?;
 
+    // Held for approval: never due until approved ('infinity'), and the
+    // company's approvers get a notification.
+    if let Some(hold) = batch.hold {
+        sqlx::query("UPDATE messages SET next_attempt_at = 'infinity' WHERE batch_id = $1")
+            .bind(batch_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "UPDATE batches SET approval_status = 'pending', submitted_by_user = $2, submitted_by_key = $3
+             WHERE id = $1",
+        )
+        .bind(batch_id)
+        .bind(hold.user_id)
+        .bind(hold.key_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("INSERT INTO notifications (client_id, kind, message) VALUES ($1, 'approval_needed', $2)")
+            .bind(client_id)
+            .bind(format!(
+                "A {} send to {message_count} recipient(s) is waiting for approval (batch {batch_id}).",
+                batch.channel.as_str()
+            ))
+            .execute(&mut *tx)
+            .await?;
+    }
+
     // g. Save everything for real.
     tx.commit().await?;
 
@@ -279,7 +316,7 @@ pub async fn queue_batch(
     skipped.sort();
     Ok(json!({
         "batch_id": batch_id,
-        "status": "queued",
+        "status": if batch.hold.is_some() { "pending_approval" } else { "queued" },
         "messages": message_count,
         // Same price for every message? Then show it; personalised SMS can differ.
         "credits_per_message": if uniform_price { Some(first_price) } else { None },
@@ -580,6 +617,7 @@ pub async fn resolve(
         body: shared_body,
         body_html: shared_html,
         messages,
+        hold: None,
     })
 }
 
