@@ -244,7 +244,7 @@ pub struct InboundView {
     received_at: Timestamp,
 }
 
-pub async fn list_inbound(
+pub(crate) async fn list_inbound(
     client: Member<perm::BatchesRead>,
     State(state): State<AppState>,
     Query(params): Query<ListParams>,
