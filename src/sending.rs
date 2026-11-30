@@ -309,6 +309,43 @@ pub fn normalize_recipients(channel: Channel, raw: Vec<String>) -> Result<Vec<St
 // Step 1: resolve a request into messages
 // ---------------------------------------------------------------------------
 
+/// The SMS sender name for a send.
+///
+/// * `from` given: it must be one of the company's ACTIVE sender IDs (approved
+///   by at least one network and not expired). Matched case-insensitively,
+///   then sent exactly as registered.
+/// * `from` left out: the company's default sender ID, or none at all (the
+///   provider then uses the platform's shared sender).
+pub async fn sender_for(
+    state: &AppState,
+    client_id: Uuid,
+    from: Option<&str>,
+) -> Result<Option<String>, AppError> {
+    match from.map(str::trim) {
+        Some(name) => {
+            let registered: Option<String> = sqlx::query_scalar(
+                "SELECT name FROM sender_ids
+                 WHERE client_id = $1 AND upper(name) = upper($2) AND status = 'active'",
+            )
+            .bind(client_id)
+            .bind(name)
+            .fetch_optional(&state.db)
+            .await?;
+            registered.map(Some).ok_or_else(|| {
+                AppError::BadRequest(format!(
+                    "\"{name}\" isn't one of your active sender IDs (see GET /v1/sender-ids)"
+                ))
+            })
+        }
+        None => Ok(sqlx::query_scalar::<_, Option<String>>(
+            "SELECT sender_id FROM clients WHERE id = $1",
+        )
+        .bind(client_id)
+        .fetch_one(&state.db)
+        .await?),
+    }
+}
+
 /// What to send, to whom. Stored as JSON for scheduled sends, so every field
 /// must be plain data.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -329,6 +366,11 @@ pub struct SendSpec {
     /// Values for {{placeholders}}, the same for every recipient.
     #[serde(default)]
     pub variables: HashMap<String, String>,
+    /// SMS only: which of the company's ACTIVE sender IDs to send from.
+    /// Leave out to use the default one. (`default` keeps schedules saved
+    /// before this field existed readable.)
+    #[serde(default)]
+    pub from: Option<String>,
 }
 
 /// One recipient and, if they're in the address book, their values.
@@ -447,13 +489,13 @@ pub async fn resolve(
         });
     }
 
-    // 4. The SMS sender name is the company's current one.
+    // 4. The SMS sender name: the one asked for (if approved), else the default.
     let sender_id = match spec.channel {
-        Channel::Sms => {
-            sqlx::query_scalar::<_, Option<String>>("SELECT sender_id FROM clients WHERE id = $1")
-                .bind(client_id)
-                .fetch_one(&state.db)
-                .await?
+        Channel::Sms => sender_for(state, client_id, spec.from.as_deref()).await?,
+        Channel::Email if spec.from.is_some() => {
+            return Err(AppError::BadRequest(
+                "from is for SMS sender IDs; emails are sent from the platform address".into(),
+            ))
         }
         Channel::Email => None,
     };

@@ -57,6 +57,8 @@ pub struct SendRequest {
     repeat: Option<String>,
     /// A label for the schedule, e.g. "Monday fee reminder".
     name: Option<String>,
+    /// SMS: one of your active sender IDs. Leave out for your default.
+    from: Option<String>,
 }
 
 pub async fn send(
@@ -82,6 +84,7 @@ pub async fn send(
         subject: req.subject.map(|s| s.trim().to_string()),
         html: req.html,
         variables: req.variables,
+        from: req.from,
     };
     // Checks everything and prices every message. Nothing is charged here.
     let batch = sending::resolve(&state, client.client_id, &spec).await?;

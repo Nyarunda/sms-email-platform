@@ -1116,7 +1116,7 @@ async fn me_shows_role_and_permissions(pool: PgPool) {
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.body["actor"]["type"], "user");
     assert_eq!(r.body["actor"]["role"], "owner");
-    assert_eq!(r.body["permissions"].as_array().unwrap().len(), 14);
+    assert_eq!(r.body["permissions"].as_array().unwrap().len(), 15);
 
     let r = app.public("GET", "/v1/me", Some(&company.key), None).await;
     assert_eq!(r.body["actor"]["type"], "api_key");
@@ -5646,4 +5646,530 @@ async fn database_mode_waits_for_an_account_instead_of_faking_sends(pool: PgPool
             .unwrap();
     assert_eq!(status, "queued", "kept for a retry, not failed or faked");
     assert!(error.unwrap().contains("no SMS provider is set up"));
+}
+
+// ===========================================================================
+// 24. Sender IDs and pricing
+// ===========================================================================
+
+const PDF: &[u8] = b"%PDF-1.4 certificate of incorporation";
+
+/// Uploads a document as a raw body.
+async fn upload_doc(
+    app: &TestApp,
+    token: &str,
+    sender_id: &str,
+    content_type: &str,
+    bytes: &[u8],
+) -> Reply {
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/sender-ids/{sender_id}/documents"))
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", content_type)
+        .header("x-document-kind", "certificate_of_incorporation")
+        .header("x-filename", "certificate.pdf")
+        .body(Body::from(bytes.to_vec()))
+        .unwrap();
+    send(&app.public, request).await
+}
+
+/// Company applies for a sender ID and submits it with one document.
+async fn submitted_sender_id(app: &TestApp, company: &Company, name: &str) -> String {
+    let r = app
+        .public(
+            "POST",
+            "/v1/sender-ids",
+            Some(&company.owner),
+            Some(json!({
+                "name": name, "purpose": "transactional", "networks": ["safaricom", "airtel"],
+                "sample_message": "Your login code is 123456"
+            })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let id = r.body["id"].as_str().unwrap().to_string();
+    let r = upload_doc(app, &company.owner, &id, "application/pdf", PDF).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let r = app
+        .public(
+            "POST",
+            &format!("/v1/sender-ids/{id}/submit"),
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    id
+}
+
+async fn decide(app: &TestApp, id: &str, network: &str, body: Value) -> Reply {
+    app.as_owner(
+        "POST",
+        &format!("/admin/sender-ids/{id}/networks/{network}"),
+        Some(body),
+    )
+    .await
+}
+
+#[sqlx::test]
+async fn sender_id_application_from_draft_to_sending(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 100).await;
+
+    // Draft: no documents yet, so it can't be submitted.
+    let r = app
+        .public(
+            "POST",
+            "/v1/sender-ids",
+            Some(&company.owner),
+            Some(json!({
+                "name": "ACMELTD", "purpose": "transactional", "networks": ["Safaricom", "airtel"],
+                "sample_message": "Your login code is 123456"
+            })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.body["status"], "draft");
+    assert_eq!(r.body["networks"].as_array().unwrap().len(), 2);
+    let id = r.body["id"].as_str().unwrap().to_string();
+    let submit = format!("/v1/sender-ids/{id}/submit");
+    assert_eq!(
+        app.public("POST", &submit, Some(&company.owner), None)
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Files are checked by their contents, not just their declared type.
+    let fake = upload_doc(
+        &app,
+        &company.owner,
+        &id,
+        "application/pdf",
+        b"<html>not a pdf</html>",
+    )
+    .await;
+    assert_eq!(fake.status, StatusCode::BAD_REQUEST);
+    let wrong_type = upload_doc(&app, &company.owner, &id, "text/html", PDF).await;
+    assert_eq!(wrong_type.status, StatusCode::BAD_REQUEST);
+    let r = upload_doc(&app, &company.owner, &id, "application/pdf", PDF).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let doc_id = r.body["id"].as_str().unwrap().to_string();
+
+    let r = app
+        .public("POST", &submit, Some(&company.owner), None)
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body["status"], "submitted");
+    // After submitting, documents are locked.
+    assert_eq!(
+        upload_doc(&app, &company.owner, &id, "application/pdf", PDF)
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+    // Not approved yet: can't send from it.
+    let r = app
+        .public(
+            "POST",
+            "/v1/sms",
+            Some(&company.key),
+            Some(json!({
+            "to": ["+254712345678"], "message": "hi", "from": "ACMELTD" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    // Staff review it and download the document.
+    let queue = app.as_owner("GET", "/admin/sender-ids", None).await;
+    assert_eq!(queue.body.as_array().unwrap().len(), 1);
+    let file = app
+        .as_owner(
+            "GET",
+            &format!("/admin/sender-ids/{id}/documents/{doc_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(file.status, StatusCode::OK);
+    assert_eq!(file.headers["content-type"], "application/pdf");
+    assert!(file.headers["content-disposition"]
+        .to_str()
+        .unwrap()
+        .starts_with("attachment"));
+    assert_eq!(
+        file.body,
+        Value::String(String::from_utf8_lossy(PDF).into())
+    );
+
+    // Safaricom approves for a year: active, and it becomes the default.
+    let r = decide(
+        &app,
+        &id,
+        "safaricom",
+        json!({ "decision": "approved",
+        "reference": "SAF-123", "expires_at": "2099-01-01T00:00:00+03:00" }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["status"], "active");
+    assert_eq!(r.body["is_default"], true);
+    // Airtel says no: still active through Safaricom.
+    let r = decide(
+        &app,
+        &id,
+        "airtel",
+        json!({ "decision": "rejected", "note": "Name too generic" }),
+    )
+    .await;
+    assert_eq!(r.body["status"], "active");
+    assert_eq!(r.body["staff_note"], "Name too generic");
+    let notes = app
+        .public(
+            "GET",
+            "/v1/account/notifications",
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert!(notes.body.to_string().contains("Sender ID ACMELTD"));
+
+    // Sends now use it by default, and `from` matches any capitalisation.
+    app.send_sms(&company.key, &["+254712345678"], "default")
+        .await;
+    let r = app
+        .public(
+            "POST",
+            "/v1/sms",
+            Some(&company.key),
+            Some(json!({
+            "to": ["+254712345679"], "message": "chosen", "from": "acmeltd" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM batches WHERE sender_id = 'ACMELTD'")
+            .await,
+        2
+    );
+}
+
+#[sqlx::test]
+async fn sender_id_permissions_and_isolation(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let other = app.create_company("Other").await;
+    let id = submitted_sender_id(&app, &company, "ACMELTD").await;
+    let apply = json!({ "name": "MYBRAND", "purpose": "promotional", "networks": ["safaricom"],
+                        "sample_message": "Sale this weekend" });
+
+    // Viewers and API keys can see sender IDs but not apply.
+    let (_, viewer) = app.add_member(&company, "viewer").await;
+    assert_eq!(
+        app.public("GET", "/v1/sender-ids", Some(&viewer), None)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.public("POST", "/v1/sender-ids", Some(&viewer), Some(apply.clone()))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        app.public(
+            "POST",
+            "/v1/sender-ids",
+            Some(&company.key),
+            Some(apply.clone())
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+    // Same name twice; bad names; unknown networks.
+    let again = json!({ "name": "acmeltd", "purpose": "transactional", "networks": ["safaricom"],
+                        "sample_message": "x" });
+    assert_eq!(
+        app.public("POST", "/v1/sender-ids", Some(&company.owner), Some(again))
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+    for bad in [
+        json!({ "name": "MY BRAND", "purpose": "promotional", "networks": ["safaricom"], "sample_message": "x" }),
+        json!({ "name": "TOOLONGNAME12", "purpose": "promotional", "networks": ["safaricom"], "sample_message": "x" }),
+        json!({ "name": "BRAND", "purpose": "spam", "networks": ["safaricom"], "sample_message": "x" }),
+        json!({ "name": "BRAND", "purpose": "promotional", "networks": ["vodafone"], "sample_message": "x" }),
+    ] {
+        assert_eq!(
+            app.public(
+                "POST",
+                "/v1/sender-ids",
+                Some(&company.owner),
+                Some(bad.clone())
+            )
+            .await
+            .status,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+
+    // Another company can't see or touch it.
+    let theirs = app
+        .public("GET", "/v1/sender-ids", Some(&other.owner), None)
+        .await;
+    assert_eq!(theirs.body.as_array().unwrap().len(), 0);
+    assert_eq!(
+        app.public(
+            "POST",
+            &format!("/v1/sender-ids/{id}/default"),
+            Some(&other.owner),
+            None
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.public(
+            "DELETE",
+            &format!("/v1/sender-ids/{id}"),
+            Some(&other.owner),
+            None
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+
+    // Account managers review only their own companies.
+    let (manager_id, manager) = app.create_staff("account_manager").await;
+    let queue = app
+        .admin("GET", "/admin/sender-ids", Some(&manager), None)
+        .await;
+    assert_eq!(queue.body.as_array().unwrap().len(), 0);
+    let approve = json!({ "decision": "approved" });
+    let url = format!("/admin/sender-ids/{id}/networks/safaricom");
+    assert_eq!(
+        app.admin("POST", &url, Some(&manager), Some(approve.clone()))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let assign = format!("/admin/staff/{manager_id}/clients/{}", company.id);
+    assert_eq!(
+        app.as_owner("PUT", &assign, None).await.status,
+        StatusCode::OK
+    );
+    let queue = app
+        .admin("GET", "/admin/sender-ids", Some(&manager), None)
+        .await;
+    assert_eq!(queue.body.as_array().unwrap().len(), 1);
+    let r = app.admin("POST", &url, Some(&manager), Some(approve)).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["status"], "active");
+}
+
+#[sqlx::test]
+async fn sender_ids_expire_with_a_reminder_first(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 10).await;
+    let id = submitted_sender_id(&app, &company, "ACMELTD").await;
+    let r = decide(
+        &app,
+        &id,
+        "safaricom",
+        json!({ "decision": "approved",
+        "expires_at": "2099-01-01T00:00:00+03:00" }),
+    )
+    .await;
+    assert_eq!(r.body["status"], "active");
+    let r = decide(&app, &id, "airtel", json!({ "decision": "rejected" })).await;
+    assert_eq!(r.body["status"], "active");
+
+    // 10 days left: one reminder, only once.
+    sqlx::query("UPDATE sender_id_networks SET expires_at = now() + interval '10 days' WHERE network = 'safaricom'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    use sms_email_platform::routes::sender_ids::check_expiries;
+    assert_eq!(check_expiries(&app.state).await.unwrap(), (1, 0));
+    assert_eq!(check_expiries(&app.state).await.unwrap(), (0, 0));
+
+    // Ran out: expired, no longer the default, can't be sent from.
+    sqlx::query("UPDATE sender_id_networks SET expires_at = now() - interval '1 minute' WHERE network = 'safaricom'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(check_expiries(&app.state).await.unwrap(), (0, 1));
+    let list = app
+        .public("GET", "/v1/sender-ids", Some(&company.owner), None)
+        .await;
+    assert_eq!(list.body[0]["status"], "expired");
+    assert_eq!(list.body[0]["is_default"], false);
+    let sender: Option<String> =
+        sqlx::query_scalar("SELECT sender_id FROM clients WHERE id = $1::uuid")
+            .bind(&company.id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(sender, None);
+    let r = app
+        .public(
+            "POST",
+            "/v1/sms",
+            Some(&company.key),
+            Some(json!({
+            "to": ["+254712345678"], "message": "hi", "from": "ACMELTD" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    // Renewal: staff record a new approval and it works again.
+    let r = decide(
+        &app,
+        &id,
+        "safaricom",
+        json!({ "decision": "approved",
+        "expires_at": "2099-01-01T00:00:00+03:00" }),
+    )
+    .await;
+    assert_eq!(r.body["status"], "active");
+    assert_eq!(r.body["is_default"], true);
+}
+
+#[sqlx::test]
+async fn withdrawing_the_default_sender_id_clears_it(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let id = submitted_sender_id(&app, &company, "ACMELTD").await;
+    decide(&app, &id, "safaricom", json!({ "decision": "approved" })).await;
+    let r = app
+        .public(
+            "DELETE",
+            &format!("/v1/sender-ids/{id}"),
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let sender: Option<String> =
+        sqlx::query_scalar("SELECT sender_id FROM clients WHERE id = $1::uuid")
+            .bind(&company.id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(sender, None);
+    // Withdrawn names can be applied for again.
+    let r = app
+        .public(
+            "POST",
+            "/v1/sender-ids",
+            Some(&company.owner),
+            Some(json!({
+            "name": "ACMELTD", "purpose": "transactional", "networks": ["safaricom"],
+            "sample_message": "Your code is 1234" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+}
+
+#[sqlx::test]
+async fn volume_tiers_and_negotiated_prices(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let quote = async |credits: i64| {
+        app.public(
+            "GET",
+            &format!("/v1/pricing/quote?channel=sms&credits={credits}"),
+            Some(&company.owner),
+            None,
+        )
+        .await
+    };
+    // No tiers yet: the default (80 cents in tests).
+    let r = quote(1000).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(
+        (r.body["basis"].clone(), r.body["amount_kes"].clone()),
+        (json!("default"), json!(800))
+    );
+
+    // Tiers like Mobile Sasa's: the more you buy, the less per SMS.
+    let tiers = json!({ "tiers": [
+        { "min_credits": 1, "price_cents": 60 }, { "min_credits": 50001, "price_cents": 40 },
+        { "min_credits": 500001, "price_cents": 35 } ] });
+    let r = app.as_owner("PUT", "/admin/pricing/sms", Some(tiers)).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let r = quote(1000).await;
+    assert_eq!(r.body["price_cents_per_credit"], 60);
+    let r = quote(60_000).await;
+    assert_eq!(
+        (
+            r.body["price_cents_per_credit"].clone(),
+            r.body["amount_kes"].clone()
+        ),
+        (json!(40), json!(24_000))
+    );
+
+    // Typos are caught: a bigger tier that costs more.
+    let bad = json!({ "tiers": [{ "min_credits": 1, "price_cents": 40 }, { "min_credits": 1000, "price_cents": 90 }] });
+    assert_eq!(
+        app.as_owner("PUT", "/admin/pricing/sms", Some(bad))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    // Only owners and sub-admins set prices.
+    let (_, manager) = app.create_staff("account_manager").await;
+    assert_eq!(
+        app.admin(
+            "PUT",
+            "/admin/pricing/sms",
+            Some(&manager),
+            Some(json!({ "tiers": [] }))
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+
+    // A negotiated price beats the tiers, and M-Pesa top-ups use it.
+    let url = format!("/admin/clients/{}/prices", company.id);
+    let r = app
+        .as_owner("PUT", &url, Some(json!({ "sms_price_cents": 30 })))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let r = quote(1000).await;
+    assert_eq!(
+        (r.body["basis"].clone(), r.body["amount_kes"].clone()),
+        (json!("negotiated"), json!(300))
+    );
+    let list = app
+        .public("GET", "/v1/pricing", Some(&company.owner), None)
+        .await;
+    assert_eq!(list.body["sms"]["your_price_cents"], 30);
+    assert_eq!(list.body["sms"]["tiers"].as_array().unwrap().len(), 3);
+    let r = app
+        .public(
+            "POST",
+            "/v1/topups/mpesa",
+            Some(&company.owner),
+            Some(json!({ "channel": "sms", "credits": 1000, "phone": "0712345678" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    assert_eq!(r.body["amount_kes"], 300);
+
+    // Removing it brings the tiers back.
+    app.as_owner("PUT", &url, Some(json!({ "sms_price_cents": null })))
+        .await;
+    assert_eq!(quote(1000).await.body["basis"], "tier");
+    let audit = app.as_owner("GET", "/admin/audit-log", None).await;
+    assert!(audit.body.to_string().contains("pricing.client"));
 }

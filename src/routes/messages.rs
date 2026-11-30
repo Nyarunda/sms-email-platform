@@ -43,6 +43,8 @@ pub struct SendSmsRequest {
     /// Phone numbers in international format, e.g. ["+447700900123", "+14155550123"]
     to: Vec<String>,
     message: String,
+    /// One of your active sender IDs. Leave out to use your default.
+    from: Option<String>,
 }
 
 pub async fn send_sms(
@@ -63,7 +65,11 @@ pub async fn send_sms(
 
     let batch = NewBatch {
         channel: Channel::Sms,
-        sender_id: client.sender_id.clone(),
+        // No `from`: the default from the login cache, saving a query per send.
+        sender_id: match req.from.as_deref() {
+            None => client.sender_id.clone(),
+            Some(from) => sending::sender_for(&state, client.client_id, Some(from)).await?,
+        },
         subject: None,
         body: req.message,
         body_html: None,

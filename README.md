@@ -375,6 +375,32 @@ suppression list: no company can email it again (the address is skipped and not
 charged). This protects the SES reputation every customer shares. Staff can lift an
 entry at `DELETE /admin/suppressions/email/<address>`.
 
+## 6a. Sender IDs and prices
+
+**Sender IDs** (the brand name an SMS shows, like `STEMIC`). Each Kenyan network
+approves a name separately, and approvals expire.
+
+1. The company applies: `POST /v1/sender-ids` with `name` (3-11 letters/digits),
+   `purpose` (`transactional` or `promotional`), `networks` and a `sample_message`.
+2. It uploads documents as the raw request body to `/v1/sender-ids/{id}/documents`
+   (`Content-Type: application/pdf|image/png|image/jpeg`, `X-Document-Kind`,
+   `X-Filename`; up to 1.5 MB each; the file's first bytes must match its type), then
+   `POST /v1/sender-ids/{id}/submit`.
+3. Staff see it in `GET /admin/sender-ids`, download the documents, and record each
+   network's decision: `POST /admin/sender-ids/{id}/networks/safaricom` with
+   `{"decision": "approved", "reference": "...", "expires_at": "2027-12-01T00:00:00+03:00"}`.
+4. One approval makes it **active**; the company's first active sender ID becomes its
+   default. Sends can choose another active one with `"from": "MYBRAND"`.
+5. The company is reminded 30 days before an approval expires. When the last approval
+   runs out the sender ID becomes **expired** and can't be used until renewed.
+
+**Prices.** A company pays, in this order: its **negotiated price**
+(`PUT /admin/clients/{id}/prices`), else the **volume tier** for the number of
+credits it buys (`PUT /admin/pricing/sms` with `{"tiers": [{"min_credits": 1,
+"price_cents": 60}, {"min_credits": 50001, "price_cents": 40}]}`), else the default
+(`SMS_PRICE_CENTS`). Companies see their prices at `GET /v1/pricing` and get a quote
+at `GET /v1/pricing/quote?channel=sms&credits=50000`. M-Pesa top-ups charge the quote.
+
 ## 6b. Contacts, templates, personalised and scheduled sends
 
 ```bash
