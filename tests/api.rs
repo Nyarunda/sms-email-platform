@@ -6567,3 +6567,229 @@ async fn payment_provider_accounts_are_checked(pool: PgPool) {
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(r.body["credentials_ok"], true);
 }
+
+// ===========================================================================
+// 26. Postpaid billing and invoices
+// ===========================================================================
+
+async fn set_billing(app: &TestApp, company: &Company, body: Value) -> Reply {
+    app.as_owner(
+        "PUT",
+        &format!("/admin/clients/{}/billing", company.id),
+        Some(body),
+    )
+    .await
+}
+
+/// Moves every ledger line into last month (Kenyan time).
+async fn move_usage_to_last_month(app: &TestApp) {
+    sqlx::query(
+        "UPDATE credit_transactions SET created_at =
+           (date_trunc('month', now() AT TIME ZONE 'Africa/Nairobi') - interval '10 days') AT TIME ZONE 'Africa/Nairobi'",
+    )
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test]
+async fn postpaid_companies_send_up_to_their_credit_limit(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let three = ["+254712345671", "+254712345672", "+254712345673"];
+    assert_eq!(
+        app.send_sms(&company.key, &three, "hi").await.status,
+        StatusCode::PAYMENT_REQUIRED
+    );
+
+    let r = set_billing(
+        &app,
+        &company,
+        json!({ "mode": "postpaid", "sms_credit_limit": 5 }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(
+        app.send_sms(&company.key, &three, "hi").await.status,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, -3);
+    // Only 2 left within the limit.
+    let r = app.send_sms(&company.key, &three, "again").await;
+    assert_eq!(r.status, StatusCode::PAYMENT_REQUIRED);
+    assert_eq!(
+        app.balance(&company.id, Channel::Sms).await,
+        -3,
+        "nothing charged"
+    );
+
+    let account = app
+        .public("GET", "/v1/account", Some(&company.owner), None)
+        .await;
+    assert_eq!(account.body["billing_mode"], "postpaid");
+    assert_eq!(account.body["sms_credit_limit"], 5);
+    // Back to prepaid (or a limit below what's used) is refused while they owe.
+    assert_eq!(
+        set_billing(&app, &company, json!({ "mode": "prepaid" }))
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        set_billing(
+            &app,
+            &company,
+            json!({ "mode": "postpaid", "sms_credit_limit": 2 })
+        )
+        .await
+        .status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        set_billing(&app, &company, json!({ "mode": "weekly" }))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, manager) = app.create_staff("account_manager").await;
+    let r = app
+        .admin(
+            "PUT",
+            &format!("/admin/clients/{}/billing", company.id),
+            Some(&manager),
+            Some(json!({ "mode": "postpaid", "sms_credit_limit": 1000000 })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test]
+async fn postpaid_usage_is_invoiced_monthly_and_restored_when_paid(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let prepaid = app.create_company("Prepaid Co").await;
+    set_billing(
+        &app,
+        &company,
+        json!({ "mode": "postpaid", "sms_credit_limit": 1000, "payment_terms_days": 7 }),
+    )
+    .await;
+    let ten: Vec<String> = (0..10).map(|i| format!("+2547123456{i:02}")).collect();
+    let to: Vec<&str> = ten.iter().map(String::as_str).collect();
+    assert_eq!(
+        app.send_sms(&company.key, &to, "hi").await.status,
+        StatusCode::ACCEPTED
+    );
+    // A prepaid company's usage is never invoiced.
+    app.top_up(&prepaid.id, "sms", 10).await;
+    app.send_sms(&prepaid.key, &to, "hi").await;
+    move_usage_to_last_month(&app).await;
+
+    use sms_email_platform::routes::invoices::run_billing;
+    assert_eq!(run_billing(&app.state).await.unwrap(), (1, 0));
+    assert_eq!(
+        run_billing(&app.state).await.unwrap(),
+        (0, 0),
+        "one invoice per month"
+    );
+
+    let list = app
+        .public("GET", "/v1/invoices", Some(&company.owner), None)
+        .await;
+    assert_eq!(list.status, StatusCode::OK);
+    let invoice = list.body[0].clone();
+    assert_eq!(invoice["sms_credits"], 10);
+    assert_eq!(invoice["sms_price_cents"], 80);
+    assert_eq!(invoice["amount_kes"], 8);
+    assert_eq!(invoice["status"], "issued");
+    assert!(invoice["number"].as_str().unwrap().starts_with("INV-"));
+    let id = invoice["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        app.public("GET", "/v1/invoices", Some(&prepaid.owner), None)
+            .await
+            .body
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    // Other companies can't read it; senders can't read invoices at all.
+    assert_eq!(
+        app.public(
+            "GET",
+            &format!("/v1/invoices/{id}"),
+            Some(&prepaid.owner),
+            None
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    let (_, sender) = app.add_member(&company, "sender").await;
+    assert_eq!(
+        app.public("GET", "/v1/invoices", Some(&sender), None)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+
+    // Overdue: one reminder.
+    sqlx::query("UPDATE invoices SET due_at = now() - interval '1 day'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(run_billing(&app.state).await.unwrap(), (0, 1));
+    assert_eq!(run_billing(&app.state).await.unwrap(), (0, 0));
+    let notes = app
+        .public(
+            "GET",
+            "/v1/account/notifications",
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert!(notes.body.to_string().contains("overdue"));
+    let staff_list = app.as_owner("GET", "/admin/invoices", None).await;
+    assert_eq!(staff_list.body[0]["overdue"], true);
+
+    // Paid: the used credits come back.
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, -10);
+    let r = app
+        .as_owner(
+            "POST",
+            &format!("/admin/invoices/{id}/mark-paid"),
+            Some(json!({ "reference": "BANK-123" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 0);
+    assert_eq!(
+        app.as_owner(
+            "POST",
+            &format!("/admin/invoices/{id}/mark-paid"),
+            Some(json!({ "reference": "BANK-123" }))
+        )
+        .await
+        .status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        app.as_owner(
+            "POST",
+            &format!("/admin/invoices/{id}/void"),
+            Some(json!({ "note": "x" }))
+        )
+        .await
+        .status,
+        StatusCode::CONFLICT
+    );
+    let statement = app
+        .public(
+            "GET",
+            "/v1/account/transactions",
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert!(statement.body.to_string().contains("invoice:INV-"));
+}

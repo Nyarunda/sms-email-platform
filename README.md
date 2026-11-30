@@ -518,6 +518,20 @@ orders are re-checked every 30 seconds and closed after 24 hours if never paid. 
 amount mismatch goes to `GET /admin/card-payments?status=needs_review`; a payment
 reversed after crediting is marked `reversed` for staff to follow up.
 
+## 7c. Postpaid accounts and invoices
+
+Owners and sub-admins can make a trusted company **postpaid**:
+`PUT /admin/clients/{id}/billing` with `{"mode": "postpaid", "sms_credit_limit": 50000,
+"email_credit_limit": 0, "payment_terms_days": 14}`. It can then send until its balance
+reaches minus its limit (the database itself enforces the limit).
+
+On the 1st of each month (Kenyan time) every postpaid company that sent anything gets an
+invoice for last month's usage (sent minus refunded), priced like a purchase of that many
+credits. Companies see invoices at `GET /v1/invoices`; overdue ones trigger one reminder.
+When the money arrives, staff call `POST /admin/invoices/{id}/mark-paid` with the payment
+reference: the credits used are put back and the ledger records the payment.
+`POST /admin/invoices/{id}/void` cancels an invoice issued in error.
+
 ## 8. Running in production with no downtime
 
 - **Run at least 2 copies** of the app behind a load balancer. If one dies, the other keeps serving.

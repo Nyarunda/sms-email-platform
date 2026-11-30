@@ -40,11 +40,18 @@ pub async fn debit(
     reference: &str,
 ) -> Result<i64, AppError> {
     let col = channel.credits_column();
+    // Postpaid companies may go down to minus their credit limit; prepaid
+    // companies have a limit of 0. (Fixed column names, never user input.)
+    let limit = match channel {
+        Channel::Sms => "sms_credit_limit",
+        Channel::Email => "email_credit_limit",
+    };
 
-    // Subtract only if the balance is big enough. RETURNING gives us the new value.
-    // If the balance is too small, no row matches and we get `None`.
+    // Subtract only if the balance (plus any credit limit) is big enough.
+    // RETURNING gives us the new value. If it's too small, no row matches and
+    // we get `None`.
     let sql = format!(
-        "UPDATE clients SET {col} = {col} - $2 WHERE id = $1 AND {col} >= $2 RETURNING {col}"
+        "UPDATE clients SET {col} = {col} - $2 WHERE id = $1 AND {col} + {limit} >= $2 RETURNING {col}"
     );
     let new_balance: Option<i64> = sqlx::query_scalar(&sql)
         .bind(client_id)
@@ -69,11 +76,12 @@ pub async fn debit(
         }
         None => {
             // Find out how much they DO have, to give a helpful error message.
-            let available: i64 =
-                sqlx::query_scalar(&format!("SELECT {col} FROM clients WHERE id = $1"))
-                    .bind(client_id)
-                    .fetch_one(&mut **tx)
-                    .await?;
+            let available: i64 = sqlx::query_scalar(&format!(
+                "SELECT {col} + {limit} FROM clients WHERE id = $1"
+            ))
+            .bind(client_id)
+            .fetch_one(&mut **tx)
+            .await?;
             Err(AppError::InsufficientCredits {
                 channel: channel.as_str(),
                 needed: amount,
