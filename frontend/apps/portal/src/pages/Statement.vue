@@ -6,6 +6,13 @@ import type { Transaction } from '../types'
 
 const transactions = useResource(() => api.get<Transaction[]>('/v1/account/transactions', { limit: 200 }), [] as Transaction[])
 const label: Record<string, string> = { topup: 'Top-up', debit: 'Sent', refund: 'Refund', adjustment: 'Adjustment', bonus: 'Bonus' }
+
+/** Sends and refunds point at the message they were for ("retry:" when failed ones were sent again). */
+function messageId(t: Transaction): string | null {
+  if (t.kind !== 'debit' && t.kind !== 'refund') return null
+  const match = /^(?:retry:)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(t.reference ?? '')
+  return match?.[1] ?? null
+}
 </script>
 
 <template>
@@ -34,6 +41,11 @@ const label: Record<string, string> = { topup: 'Top-up', debit: 'Sent', refund: 
     </template>
     <template #cell-balance_after="{ row }">{{ formatNumber((row as Transaction).balance_after) }}</template>
     <template #cell-amount_paid_cents="{ row }">{{ (row as Transaction).amount_paid_cents ? formatCents((row as Transaction).amount_paid_cents) : '—' }}</template>
-    <template #cell-reference="{ row }"><span class="text-muted-foreground font-mono text-xs">{{ (row as Transaction).reference ?? '' }}</span></template>
+    <template #cell-reference="{ row }">
+      <RouterLink v-if="messageId(row as Transaction)" :to="{ name: 'batch', params: { id: messageId(row as Transaction)! } }" class="text-sm font-medium hover:underline">
+        View message
+      </RouterLink>
+      <span v-else class="text-muted-foreground font-mono text-xs">{{ (row as Transaction).reference ?? '' }}</span>
+    </template>
   </DataTable>
 </template>

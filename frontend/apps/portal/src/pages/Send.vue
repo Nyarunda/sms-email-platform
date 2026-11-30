@@ -23,7 +23,7 @@ import {
 } from '@stemic/ui'
 import { CalendarClock, Mail, MessageSquare } from 'lucide-vue-next'
 import { computed, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { run, useResource } from '../composables/useResource'
 import { useSession } from '../stores/session'
@@ -37,6 +37,7 @@ interface SenderId {
 
 const session = useSession()
 const router = useRouter()
+const route = useRoute()
 const channel = ref<'sms' | 'email'>(session.can('sms:send') ? 'sms' : 'email')
 
 const groups = useResource(
@@ -65,6 +66,8 @@ const form = reactive({
   repeat: 'none',
   name: '',
 })
+// "Send" on the Groups page opens this with ?group=<id> already ticked.
+if (typeof route.query.group === 'string') form.groupIds = [route.query.group]
 const busy = ref(false)
 const error = ref<string | null>(null)
 
