@@ -6441,6 +6441,37 @@ async fn card_payments_are_checked_with_the_provider_before_crediting(pool: PgPo
     assert_eq!(app.balance(&company.id, Channel::Sms).await, 1000);
     app.public("GET", &ipn(&ipn_secret), None, None).await;
     assert_eq!(app.balance(&company.id, Channel::Sms).await, 1000);
+    // The same notification POSTed as JSON (PesaPal does both): still once.
+    let posted = json!({ "OrderTrackingId": format!("sim-{payment_id}"),
+                         "OrderMerchantReference": payment_id, "OrderNotificationType": "IPNCHANGE" });
+    let r = app
+        .public(
+            "POST",
+            &format!("/webhooks/pesapal/{account}/{ipn_secret}"),
+            None,
+            Some(posted.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["orderTrackingId"], format!("sim-{payment_id}"));
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 1000);
+    let r = app
+        .public(
+            "POST",
+            &format!("/webhooks/pesapal/{account}/forged"),
+            None,
+            Some(posted),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    // Staff see card payments: by default only those needing review.
+    let r = app.as_owner("GET", "/admin/card-payments", None).await;
+    assert_eq!((r.status, r.body.clone()), (StatusCode::OK, json!([])));
+    let r = app
+        .as_owner("GET", "/admin/card-payments?status=succeeded", None)
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body[0]["id"], payment_id.as_str(), "{:?}", r.body);
     let r = app
         .public(
             "GET",
@@ -9045,4 +9076,568 @@ async fn smpp_clients_bind_submit_and_get_receipts(pool: PgPool) {
     assert!(c.read().await.is_none());
     stop_tx.send(true).unwrap();
     server.await.unwrap();
+}
+
+// ===========================================================================
+// 35. Every endpoint: no credentials, no entry
+// ===========================================================================
+
+/// Every company endpoint (all but sign-up, login, health and provider
+/// webhooks), generated from the route table. Keep it in step with
+/// src/routes/mod.rs: a new endpoint missing here is a review question.
+const COMPANY_ENDPOINTS: [(&str, &str); 108] = [
+        ("POST", "/v1/auth/logout"),
+        ("POST", "/v1/auth/change-password"),
+        ("GET", "/v1/me"),
+        ("GET", "/v1/users"),
+        ("POST", "/v1/users"),
+        ("PATCH", "/v1/users/00000000-0000-0000-0000-000000000000"),
+        ("GET", "/v1/api-keys"),
+        ("POST", "/v1/api-keys"),
+        ("DELETE", "/v1/api-keys/00000000-0000-0000-0000-000000000000"),
+        ("GET", "/v1/account"),
+        ("PUT", "/v1/account/alerts"),
+        ("GET", "/v1/account/approval-rule"),
+        ("PUT", "/v1/account/approval-rule"),
+        ("GET", "/v1/approvals"),
+        ("POST", "/v1/batches/00000000-0000-0000-0000-000000000000/approve"),
+        ("POST", "/v1/batches/00000000-0000-0000-0000-000000000000/reject"),
+        ("GET", "/v1/account/transactions"),
+        ("GET", "/v1/account/notifications"),
+        ("GET", "/v1/sender-ids"),
+        ("POST", "/v1/sender-ids"),
+        ("DELETE", "/v1/sender-ids/00000000-0000-0000-0000-000000000000"),
+        ("POST", "/v1/sender-ids/00000000-0000-0000-0000-000000000000/documents"),
+        ("DELETE", "/v1/sender-ids/00000000-0000-0000-0000-000000000000/documents/00000000-0000-0000-0000-000000000000"),
+        ("POST", "/v1/sender-ids/00000000-0000-0000-0000-000000000000/submit"),
+        ("POST", "/v1/sender-ids/00000000-0000-0000-0000-000000000000/default"),
+        ("GET", "/v1/email-domains"),
+        ("POST", "/v1/email-domains"),
+        ("DELETE", "/v1/email-domains/00000000-0000-0000-0000-000000000000"),
+        ("POST", "/v1/email-domains/00000000-0000-0000-0000-000000000000/check"),
+        ("GET", "/v1/inbound"),
+        ("GET", "/v1/inbound-numbers"),
+        ("GET", "/v1/keywords"),
+        ("POST", "/v1/keywords"),
+        ("DELETE", "/v1/keywords/00000000-0000-0000-0000-000000000000"),
+        ("POST", "/v1/otp/send"),
+        ("POST", "/v1/otp/verify"),
+        ("GET", "/v1/smpp-accounts"),
+        ("POST", "/v1/smpp-accounts"),
+        ("PATCH", "/v1/smpp-accounts/00000000-0000-0000-0000-000000000000"),
+        ("POST", "/v1/smpp-accounts/00000000-0000-0000-0000-000000000000/reset-password"),
+        ("GET", "/v1/premium/services"),
+        ("GET", "/v1/premium/services/00000000-0000-0000-0000-000000000000/subscribers"),
+        ("POST", "/v1/premium/services/00000000-0000-0000-0000-000000000000/send"),
+        ("POST", "/v1/premium/reply"),
+        ("GET", "/v1/premium/revenue"),
+        ("GET", "/v1/flows"),
+        ("POST", "/v1/flows"),
+        ("GET", "/v1/flows/00000000-0000-0000-0000-000000000000"),
+        ("PATCH", "/v1/flows/00000000-0000-0000-0000-000000000000"),
+        ("DELETE", "/v1/flows/00000000-0000-0000-0000-000000000000"),
+        ("POST", "/v1/flows/00000000-0000-0000-0000-000000000000/simulate"),
+        ("POST", "/v1/flows/00000000-0000-0000-0000-000000000000/send"),
+        ("GET", "/v1/flows/00000000-0000-0000-0000-000000000000/sessions"),
+        ("GET", "/v1/flows/00000000-0000-0000-0000-000000000000/results"),
+        ("GET", "/v1/ussd-codes"),
+        ("POST", "/v1/ussd-codes/assign"),
+        ("POST", "/v1/whatsapp"),
+        ("GET", "/v1/whatsapp/templates"),
+        ("POST", "/v1/whatsapp/templates"),
+        ("POST", "/v1/whatsapp/templates/00000000-0000-0000-0000-000000000000/refresh"),
+        ("GET", "/v1/invoices"),
+        ("GET", "/v1/invoices/00000000-0000-0000-0000-000000000000"),
+        ("GET", "/v1/pricing"),
+        ("GET", "/v1/pricing/quote"),
+        ("POST", "/v1/sms"),
+        ("POST", "/v1/email"),
+        ("POST", "/v1/send"),
+        ("GET", "/v1/batches/00000000-0000-0000-0000-000000000000"),
+        ("POST", "/v1/batches/00000000-0000-0000-0000-000000000000/cancel"),
+        ("POST", "/v1/batches/00000000-0000-0000-0000-000000000000/retry-failed"),
+        ("GET", "/v1/messages"),
+        ("GET", "/v1/messages/export"),
+        ("GET", "/v1/schedules"),
+        ("GET", "/v1/schedules/00000000-0000-0000-0000-000000000000"),
+        ("DELETE", "/v1/schedules/00000000-0000-0000-0000-000000000000"),
+        ("POST", "/v1/schedules/00000000-0000-0000-0000-000000000000/pause"),
+        ("POST", "/v1/schedules/00000000-0000-0000-0000-000000000000/resume"),
+        ("GET", "/v1/contacts"),
+        ("POST", "/v1/contacts"),
+        ("POST", "/v1/contacts/import"),
+        ("GET", "/v1/contacts/00000000-0000-0000-0000-000000000000"),
+        ("PATCH", "/v1/contacts/00000000-0000-0000-0000-000000000000"),
+        ("DELETE", "/v1/contacts/00000000-0000-0000-0000-000000000000"),
+        ("GET", "/v1/groups"),
+        ("POST", "/v1/groups"),
+        ("PATCH", "/v1/groups/00000000-0000-0000-0000-000000000000"),
+        ("DELETE", "/v1/groups/00000000-0000-0000-0000-000000000000"),
+        ("POST", "/v1/groups/00000000-0000-0000-0000-000000000000/members"),
+        ("DELETE", "/v1/groups/00000000-0000-0000-0000-000000000000/members"),
+        ("GET", "/v1/templates"),
+        ("POST", "/v1/templates"),
+        ("GET", "/v1/templates/00000000-0000-0000-0000-000000000000"),
+        ("PATCH", "/v1/templates/00000000-0000-0000-0000-000000000000"),
+        ("DELETE", "/v1/templates/00000000-0000-0000-0000-000000000000"),
+        ("POST", "/v1/templates/00000000-0000-0000-0000-000000000000/preview"),
+        ("GET", "/v1/stats/summary"),
+        ("GET", "/v1/stats/daily"),
+        ("GET", "/v1/webhooks"),
+        ("POST", "/v1/webhooks"),
+        ("DELETE", "/v1/webhooks/00000000-0000-0000-0000-000000000000"),
+        ("POST", "/v1/webhooks/00000000-0000-0000-0000-000000000000/test"),
+        ("GET", "/v1/webhooks/00000000-0000-0000-0000-000000000000/deliveries"),
+        ("POST", "/v1/topups/mpesa"),
+        ("GET", "/v1/topups/mpesa"),
+        ("GET", "/v1/topups/mpesa/00000000-0000-0000-0000-000000000000"),
+        ("GET", "/v1/topups/paybill"),
+        ("POST", "/v1/topups/card"),
+        ("GET", "/v1/topups/card/00000000-0000-0000-0000-000000000000"),
+];
+
+/// Every staff endpoint except login and health.
+const STAFF_ENDPOINTS: [(&str, &str); 52] = [
+        ("POST", "/admin/auth/logout"),
+        ("POST", "/admin/auth/change-password"),
+        ("GET", "/admin/me"),
+        ("POST", "/admin/auth/2fa/setup"),
+        ("POST", "/admin/auth/2fa/confirm"),
+        ("GET", "/admin/staff"),
+        ("POST", "/admin/staff"),
+        ("PATCH", "/admin/staff/00000000-0000-0000-0000-000000000000"),
+        ("PUT", "/admin/staff/00000000-0000-0000-0000-000000000000/clients/00000000-0000-0000-0000-000000000000"),
+        ("DELETE", "/admin/staff/00000000-0000-0000-0000-000000000000/clients/00000000-0000-0000-0000-000000000000"),
+        ("GET", "/admin/audit-log"),
+        ("GET", "/admin/stats/overview"),
+        ("GET", "/admin/suppressions"),
+        ("DELETE", "/admin/suppressions/sms/x"),
+        ("GET", "/admin/sender-ids"),
+        ("GET", "/admin/sender-ids/00000000-0000-0000-0000-000000000000"),
+        ("GET", "/admin/sender-ids/00000000-0000-0000-0000-000000000000/documents/00000000-0000-0000-0000-000000000000"),
+        ("POST", "/admin/sender-ids/00000000-0000-0000-0000-000000000000/networks/safaricom"),
+        ("GET", "/admin/paybill"),
+        ("POST", "/admin/paybill/register-urls"),
+        ("POST", "/admin/paybill/00000000-0000-0000-0000-000000000000/assign"),
+        ("POST", "/admin/paybill/00000000-0000-0000-0000-000000000000/approve"),
+        ("POST", "/admin/paybill/00000000-0000-0000-0000-000000000000/returned"),
+        ("GET", "/admin/card-payments"),
+        ("POST", "/admin/providers/00000000-0000-0000-0000-000000000000/register-ipn"),
+        ("GET", "/admin/inbound-numbers"),
+        ("POST", "/admin/inbound-numbers"),
+        ("GET", "/admin/premium-services"),
+        ("POST", "/admin/premium-services"),
+        ("PATCH", "/admin/premium-services/00000000-0000-0000-0000-000000000000"),
+        ("GET", "/admin/premium-revenue"),
+        ("GET", "/admin/ussd-codes"),
+        ("POST", "/admin/ussd-codes"),
+        ("PUT", "/admin/clients/00000000-0000-0000-0000-000000000000/billing"),
+        ("GET", "/admin/invoices"),
+        ("POST", "/admin/invoices/00000000-0000-0000-0000-000000000000/mark-paid"),
+        ("POST", "/admin/invoices/00000000-0000-0000-0000-000000000000/void"),
+        ("GET", "/admin/pricing"),
+        ("PUT", "/admin/pricing/sms"),
+        ("PUT", "/admin/clients/00000000-0000-0000-0000-000000000000/prices"),
+        ("GET", "/admin/providers"),
+        ("POST", "/admin/providers"),
+        ("PATCH", "/admin/providers/00000000-0000-0000-0000-000000000000"),
+        ("POST", "/admin/providers/00000000-0000-0000-0000-000000000000/test"),
+        ("GET", "/admin/payments/review"),
+        ("POST", "/admin/payments/00000000-0000-0000-0000-000000000000/resolve"),
+        ("POST", "/admin/payments/00000000-0000-0000-0000-000000000000/approve"),
+        ("POST", "/admin/clients"),
+        ("GET", "/admin/clients"),
+        ("GET", "/admin/clients/00000000-0000-0000-0000-000000000000"),
+        ("PATCH", "/admin/clients/00000000-0000-0000-0000-000000000000"),
+        ("POST", "/admin/clients/00000000-0000-0000-0000-000000000000/topups"),
+];
+
+#[sqlx::test]
+async fn every_endpoint_requires_credentials(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    for (method, path) in COMPANY_ENDPOINTS {
+        let body = (method != "GET" && method != "DELETE").then(|| json!({}));
+        let r = app.public(method, path, None, body.clone()).await;
+        assert_eq!(
+            r.status,
+            StatusCode::UNAUTHORIZED,
+            "{method} {path} without a token"
+        );
+        let r = app
+            .public(method, path, Some("sk_live_not-a-real-key"), body.clone())
+            .await;
+        assert_eq!(
+            r.status,
+            StatusCode::UNAUTHORIZED,
+            "{method} {path} with a made-up token"
+        );
+        // A company token means nothing on the staff side, and vice versa.
+        let r = app.admin(method, path, Some(&company.owner), body).await;
+        assert_eq!(
+            r.status,
+            StatusCode::NOT_FOUND,
+            "{method} {path} on the admin port"
+        );
+    }
+    for (method, path) in STAFF_ENDPOINTS {
+        let body = (method != "GET" && method != "DELETE").then(|| json!({}));
+        let r = app.admin(method, path, None, body.clone()).await;
+        assert_eq!(
+            r.status,
+            StatusCode::UNAUTHORIZED,
+            "{method} {path} without a token"
+        );
+        let r = app
+            .admin(method, path, Some(&company.owner), body.clone())
+            .await;
+        assert_eq!(
+            r.status,
+            StatusCode::UNAUTHORIZED,
+            "{method} {path} with a company token"
+        );
+        let r = app.public(method, path, Some(&app.owner), body).await;
+        assert_eq!(
+            r.status,
+            StatusCode::NOT_FOUND,
+            "{method} {path} on the public port"
+        );
+    }
+}
+
+// ===========================================================================
+// 36. The endpoints not covered elsewhere
+// ===========================================================================
+
+#[sqlx::test]
+async fn remaining_endpoints_work(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let other = app.create_company("Other").await;
+
+    // GET /v1/account/approval-rule: off by default, readable by anyone in the company.
+    let (_, viewer) = app.add_member(&company, "viewer").await;
+    let r = app
+        .public("GET", "/v1/account/approval-rule", Some(&viewer), None)
+        .await;
+    assert_eq!(
+        (r.status, r.body.clone()),
+        (StatusCode::OK, json!({ "threshold": null }))
+    );
+
+    // PATCH /v1/groups/{id}
+    let r = app
+        .public(
+            "POST",
+            "/v1/groups",
+            Some(&company.key),
+            Some(json!({ "name": "VIP" })),
+        )
+        .await;
+    let group = r.body["id"].as_str().unwrap().to_string();
+    let rename = json!({ "name": "VIP customers", "description": "Spent over KES 10,000" });
+    let r = app
+        .public(
+            "PATCH",
+            &format!("/v1/groups/{group}"),
+            Some(&other.key),
+            Some(rename.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "not theirs");
+    let r = app
+        .public(
+            "PATCH",
+            &format!("/v1/groups/{group}"),
+            Some(&company.key),
+            Some(rename),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let groups = app
+        .public("GET", "/v1/groups", Some(&company.key), None)
+        .await;
+    assert_eq!(groups.body[0]["name"], "VIP customers");
+    assert_eq!(groups.body[0]["description"], "Spent over KES 10,000");
+
+    // DELETE /v1/webhooks/{id}
+    let r = app
+        .public(
+            "POST",
+            "/v1/webhooks",
+            Some(&company.owner),
+            Some(json!({ "url": "https://hooks.example.com/x" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let endpoint = r.body["id"].as_str().unwrap().to_string();
+    let r = app
+        .public(
+            "DELETE",
+            &format!("/v1/webhooks/{endpoint}"),
+            Some(&other.owner),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = app
+        .public(
+            "DELETE",
+            &format!("/v1/webhooks/{endpoint}"),
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert!(r.status.is_success(), "{:?}", r.body);
+    let list = app
+        .public("GET", "/v1/webhooks", Some(&company.owner), None)
+        .await;
+    assert_eq!(
+        list.body.as_array().map(Vec::len).unwrap_or(0),
+        0,
+        "{:?}",
+        list.body
+    );
+
+    // DELETE /v1/keywords/{id}: switched off and the word freed for others.
+    app.as_owner(
+        "POST",
+        "/admin/inbound-numbers",
+        Some(json!({ "number": "22384", "kind": "shortcode" })),
+    )
+    .await;
+    let claim = json!({ "number": "22384", "keyword": "ACME" });
+    let r = app
+        .public(
+            "POST",
+            "/v1/keywords",
+            Some(&company.owner),
+            Some(claim.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let keywords = app
+        .public("GET", "/v1/keywords", Some(&company.owner), None)
+        .await;
+    let keyword = keywords.body[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        app.public(
+            "POST",
+            "/v1/keywords",
+            Some(&other.owner),
+            Some(claim.clone())
+        )
+        .await
+        .status,
+        StatusCode::CONFLICT
+    );
+    let r = app
+        .public(
+            "DELETE",
+            &format!("/v1/keywords/{keyword}"),
+            Some(&other.owner),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = app
+        .public(
+            "DELETE",
+            &format!("/v1/keywords/{keyword}"),
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let r = app
+        .public(
+            "DELETE",
+            &format!("/v1/keywords/{keyword}"),
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "already gone");
+    assert_eq!(
+        app.public("POST", "/v1/keywords", Some(&other.owner), Some(claim))
+            .await
+            .status,
+        StatusCode::CREATED,
+        "the word is free again"
+    );
+
+    // GET /admin/inbound-numbers and GET /admin/ussd-codes
+    let r = app.as_owner("GET", "/admin/inbound-numbers", None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body[0]["number"], "22384");
+    app.as_owner(
+        "POST",
+        "/admin/ussd-codes",
+        Some(json!({ "code": "*384*1#", "client_id": company.id })),
+    )
+    .await;
+    let r = app.as_owner("GET", "/admin/ussd-codes", None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body[0]["code"], "*384*1#");
+    assert_eq!(r.body[0]["client_id"], company.id.as_str());
+    let (_, manager) = app.create_staff("account_manager").await;
+    assert_eq!(
+        app.admin("GET", "/admin/ussd-codes", Some(&manager), None)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+
+    // GET /admin/pricing: defaults and tiers per channel.
+    let r = app.as_owner("GET", "/admin/pricing", None).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["sms"]["default_price_cents"], 80);
+    assert!(r.body["whatsapp"].is_object(), "{:?}", r.body);
+    assert_eq!(
+        app.admin("GET", "/admin/pricing", Some(&manager), None)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+
+    // POST /admin/paybill/register-urls (owners only; simulated M-Pesa here).
+    let r = app
+        .as_owner("POST", "/admin/paybill/register-urls", None)
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["registered"], true);
+    let (_, sub_admin) = app.create_staff("sub_admin").await;
+    assert_eq!(
+        app.admin(
+            "POST",
+            "/admin/paybill/register-urls",
+            Some(&sub_admin),
+            None
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+
+    // DELETE /v1/sender-ids/{id}/documents/{doc_id}: only before submitting.
+    let r = app
+        .public(
+            "POST",
+            "/v1/sender-ids",
+            Some(&company.owner),
+            Some(
+                json!({ "name": "ACMEKE", "purpose": "transactional", "networks": ["safaricom"],
+                         "sample_message": "Your code is 123456" }),
+            ),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let sender = r.body["id"].as_str().unwrap().to_string();
+    let doc = upload_doc(&app, &company.owner, &sender, "application/pdf", PDF).await;
+    assert_eq!(doc.status, StatusCode::CREATED, "{:?}", doc.body);
+    let doc_id = doc.body["id"].as_str().unwrap().to_string();
+    let doc_path = format!("/v1/sender-ids/{sender}/documents/{doc_id}");
+    assert_eq!(
+        app.public("DELETE", &doc_path, Some(&other.owner), None)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let r = app
+        .public("DELETE", &doc_path, Some(&company.owner), None)
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(
+        app.public("DELETE", &doc_path, Some(&company.owner), None)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let doc = upload_doc(&app, &company.owner, &sender, "application/pdf", PDF).await;
+    let doc_id = doc.body["id"].as_str().unwrap().to_string();
+    let r = app
+        .public(
+            "POST",
+            &format!("/v1/sender-ids/{sender}/submit"),
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let r = app
+        .public(
+            "DELETE",
+            &format!("/v1/sender-ids/{sender}/documents/{doc_id}"),
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "locked once submitted");
+
+    // POST /v1/smpp-accounts/{id}/reset-password: a new password, the old one stops working.
+    let r = app
+        .public(
+            "POST",
+            "/v1/smpp-accounts",
+            Some(&company.owner),
+            Some(json!({ "system_id": "acme9" })),
+        )
+        .await;
+    let smpp = r.body["id"].as_str().unwrap().to_string();
+    let old_hash: String = sqlx::query_scalar("SELECT password_hash FROM smpp_accounts")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let reset = format!("/v1/smpp-accounts/{smpp}/reset-password");
+    assert_eq!(
+        app.public("POST", &reset, Some(&other.owner), None)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.public("POST", &reset, Some(&company.key), None)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    let r = app.public("POST", &reset, Some(&company.owner), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["password"].as_str().unwrap().len(), 8);
+    let new_hash: String = sqlx::query_scalar("SELECT password_hash FROM smpp_accounts")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_ne!(old_hash, new_hash);
+
+    // DELETE /v1/flows/{id}: an unused draft goes away.
+    let r = app
+        .public(
+            "POST",
+            "/v1/flows",
+            Some(&company.key),
+            Some(json!({ "name": "Draft", "kind": "survey", "definition":
+                { "start": "a", "nodes": { "a": { "type": "end", "text": "Thanks" } } } })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let flow = format!("/v1/flows/{}", r.body["id"].as_str().unwrap());
+    assert_eq!(
+        app.public("DELETE", &flow, Some(&other.key), None)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.public("DELETE", &flow, Some(&company.key), None)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.public("GET", &flow, Some(&company.key), None)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
 }
