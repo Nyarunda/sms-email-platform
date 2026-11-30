@@ -6083,13 +6083,14 @@ async fn withdrawing_the_default_sender_id_clears_it(pool: PgPool) {
 async fn volume_tiers_and_negotiated_prices(pool: PgPool) {
     let app = TestApp::new(pool).await;
     let company = app.create_company("Acme").await;
-    let quote = |credits: i64| {
+    let quote = async |credits: i64| {
         app.public(
             "GET",
             &format!("/v1/pricing/quote?channel=sms&credits={credits}"),
             Some(&company.owner),
             None,
         )
+        .await
     };
     // No tiers yet: the default (80 cents in tests).
     let r = quote(1000).await;
