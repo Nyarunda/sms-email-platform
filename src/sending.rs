@@ -67,6 +67,9 @@ pub struct NewBatch {
     pub sender_id: Option<String>,
     /// Email only: the company's own verified From address (None = platform's).
     pub from_address: Option<String>,
+    /// Skip the company's fair-queue pacing and go out now: one-time codes
+    /// and auto-replies, where seconds matter. Only set by our own code.
+    pub urgent: bool,
     pub subject: Option<String>,
     pub body: String,
     pub body_html: Option<String>,
@@ -188,7 +191,14 @@ pub async fn queue_batch(
     //    batch from someone else gets "now" and goes straight to the front.
     //    One UPDATE both reads and moves the cursor, so two batches from one
     //    company can never be booked into the same slot.
-    let (start, rate): (crate::timestamp::Timestamp, f64) = sqlx::query_as(
+    //    URGENT messages (one-time codes, auto-replies) skip this: they're
+    //    due right away, ahead of the company's own paced bulk sends.
+    let (start, rate): (crate::timestamp::Timestamp, f64) = if batch.urgent {
+        sqlx::query_as("SELECT now(), 1000000000::float8")
+            .fetch_one(&mut *tx)
+            .await?
+    } else {
+        sqlx::query_as(
         "UPDATE clients
          SET queue_cursor = GREATEST(queue_cursor, now())
                             + make_interval(secs => $2::float8 / COALESCE(send_rate_per_second, $3))
@@ -200,7 +210,8 @@ pub async fn queue_batch(
     .bind(message_count as f64)
     .bind(state.config.client_send_rate as i32)
     .fetch_one(&mut *tx)
-    .await?;
+    .await?
+    };
 
     // f. Queue one message per recipient — in ONE query, even for 50,000.
     //    UNNEST turns parallel lists into rows: (['+44..','+1..'], [1, 2]) ->
@@ -538,6 +549,7 @@ pub async fn resolve(
         channel: spec.channel,
         sender_id,
         from_address,
+        urgent: false,
         subject: shared_subject,
         body: shared_body,
         body_html: shared_html,

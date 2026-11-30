@@ -7117,3 +7117,371 @@ async fn companies_send_from_their_own_verified_domain(pool: PgPool) {
         .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
 }
+
+// ===========================================================================
+// 29. Two-way SMS, keywords and one-time codes
+// ===========================================================================
+
+async fn inbound_sms(
+    app: &TestApp,
+    secret: &str,
+    to: &str,
+    from: &str,
+    text: &str,
+    id: &str,
+) -> Reply {
+    let body = sms_email_platform::providers::form_encode(&[
+        ("to", to),
+        ("from", from),
+        ("text", text),
+        ("id", id),
+    ]);
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("/webhooks/africastalking-inbound/{secret}"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(body))
+        .unwrap();
+    send(&app.public, request).await
+}
+
+#[sqlx::test]
+async fn inbound_sms_is_routed_by_number_and_keyword(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let other = app.create_company("Other").await;
+    app.top_up(&company.id, "sms", 10).await;
+    for body in [
+        json!({ "number": "22384", "kind": "shortcode" }),
+        json!({ "number": "+254711000001", "kind": "longcode", "client_id": other.id }),
+    ] {
+        let r = app
+            .as_owner("POST", "/admin/inbound-numbers", Some(body))
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    }
+    let numbers = app
+        .public("GET", "/v1/inbound-numbers", Some(&company.owner), None)
+        .await;
+    assert_eq!(
+        numbers.body.as_array().unwrap().len(),
+        1,
+        "only the shared shortcode"
+    );
+
+    let group = app
+        .public(
+            "POST",
+            "/v1/groups",
+            Some(&company.key),
+            Some(json!({ "name": "Subscribers" })),
+        )
+        .await;
+    let group_id = group.body["id"].as_str().unwrap().to_string();
+    let r = app
+        .public(
+            "POST",
+            "/v1/keywords",
+            Some(&company.key),
+            Some(json!({
+            "number": "22384", "keyword": "acme", "auto_reply": "Thanks for joining Acme!",
+            "subscribe_group_id": group_id })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.body["keyword"], "ACME");
+    let taken = app
+        .public(
+            "POST",
+            "/v1/keywords",
+            Some(&other.key),
+            Some(json!({ "number": "22384", "keyword": "ACME" })),
+        )
+        .await;
+    assert_eq!(taken.status, StatusCode::CONFLICT);
+    let reserved = app
+        .public(
+            "POST",
+            "/v1/keywords",
+            Some(&other.key),
+            Some(json!({ "number": "22384", "keyword": "STOP" })),
+        )
+        .await;
+    assert_eq!(reserved.status, StatusCode::BAD_REQUEST);
+    // A company can't put keywords on another company's dedicated number.
+    let r = app
+        .public(
+            "POST",
+            "/v1/keywords",
+            Some(&company.key),
+            Some(json!({ "number": "+254711000001", "keyword": "HI" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // Webhook so the company hears about replies.
+    let r = app
+        .public("POST", "/v1/webhooks", Some(&company.owner),
+            Some(json!({ "url": "https://hooks.example.com/stemic", "events": ["message.received"] })))
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+
+    // "Acme join": subscribed, auto-replied from the shortcode, webhook queued.
+    let r = inbound_sms(
+        &app,
+        DELIVERY_SECRET,
+        "22384",
+        "+254700000001",
+        "Acme join",
+        "ATin-1",
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["action"], "subscribed");
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM contact_group_members")
+            .await,
+        1
+    );
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM batches WHERE sender_id = '22384'")
+            .await,
+        1
+    );
+    assert_eq!(
+        app.balance(&company.id, Channel::Sms).await,
+        9,
+        "the reply is charged"
+    );
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM webhook_deliveries WHERE event = 'message.received'")
+            .await,
+        1
+    );
+    // The same delivery twice is stored once.
+    let r = inbound_sms(
+        &app,
+        DELIVERY_SECRET,
+        "22384",
+        "+254700000001",
+        "Acme join",
+        "ATin-1",
+    )
+    .await;
+    assert_eq!(r.body["action"], "duplicate");
+
+    // STOP ACME: opted out, no reply, and future sends skip them.
+    let r = inbound_sms(
+        &app,
+        DELIVERY_SECRET,
+        "22384",
+        "+254700000001",
+        "stop acme",
+        "ATin-2",
+    )
+    .await;
+    assert_eq!(r.body["action"], "opted_out");
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 9);
+    let r = app
+        .send_sms(&company.key, &["+254700000001"], "promo")
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "opted out: {:?}", r.body);
+
+    // Unknown keyword: kept, but nobody's.
+    let r = inbound_sms(
+        &app,
+        DELIVERY_SECRET,
+        "22384",
+        "+254700000002",
+        "hello there",
+        "ATin-3",
+    )
+    .await;
+    assert_eq!(r.body["action"], "unmatched");
+    // Dedicated number: everything goes to its company.
+    let r = inbound_sms(
+        &app,
+        DELIVERY_SECRET,
+        "+254711000001",
+        "+254700000003",
+        "hi",
+        "ATin-4",
+    )
+    .await;
+    assert_eq!(r.body["action"], "received");
+    let theirs = app
+        .public("GET", "/v1/inbound", Some(&other.key), None)
+        .await;
+    assert_eq!(theirs.body.as_array().unwrap().len(), 1);
+    let mine = app
+        .public("GET", "/v1/inbound", Some(&company.key), None)
+        .await;
+    assert_eq!(mine.body.as_array().unwrap().len(), 2);
+    let keywords = app
+        .public("GET", "/v1/keywords", Some(&company.key), None)
+        .await;
+    assert_eq!(keywords.body[0]["messages"], 2);
+
+    // Forged deliveries are refused.
+    let r = inbound_sms(
+        &app,
+        "guess",
+        "22384",
+        "+254700000009",
+        "Acme join",
+        "ATin-5",
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn one_time_codes_are_sent_checked_once_and_rate_limited(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let other = app.create_company("Other").await;
+    app.top_up(&company.id, "sms", 50).await;
+    let send_otp = async |to: &str| {
+        app.public(
+            "POST",
+            "/v1/otp/send",
+            Some(&company.key),
+            Some(json!({ "channel": "sms", "to": to })),
+        )
+        .await
+    };
+    let verify = async |id: &str, code: &str| {
+        app.public(
+            "POST",
+            "/v1/otp/verify",
+            Some(&company.key),
+            Some(json!({ "otp_id": id, "code": code })),
+        )
+        .await
+    };
+    /// Replaces the (unknown) emailed code with one the test knows.
+    async fn plant(app: &TestApp, id: &str, code: &str) {
+        let otp_id: Uuid = id.parse().unwrap();
+        sqlx::query("UPDATE otps SET code_hash = $2 WHERE id = $1")
+            .bind(otp_id)
+            .bind(sms_email_platform::routes::otp::hash_for_tests(
+                otp_id, code,
+            ))
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+    }
+
+    let r = send_otp("+254712345678").await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    let id = r.body["otp_id"].as_str().unwrap().to_string();
+    assert_eq!(
+        app.balance(&company.id, Channel::Sms).await,
+        49,
+        "charged like any SMS"
+    );
+    let code_in_db: String = sqlx::query_scalar("SELECT code_hash FROM otps")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let body: String = sqlx::query_scalar("SELECT body FROM batches")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert!(body.starts_with("Your verification code is "));
+    assert!(!code_in_db.contains(&body[26..32]), "only a hash is stored");
+    // Sent ahead of bulk traffic: due right away.
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM messages WHERE next_attempt_at <= now()")
+            .await,
+        1
+    );
+
+    plant(&app, &id, "123456").await;
+    let r = verify(&id, "000000").await;
+    assert_eq!(
+        (r.body["valid"].clone(), r.body["attempts_left"].clone()),
+        (json!(false), json!(4))
+    );
+    assert_eq!(verify(&id, "123456").await.body["valid"], true);
+    assert_eq!(verify(&id, "123456").await.body["reason"], "already used");
+    // Another company can't check it.
+    let r = app
+        .public(
+            "POST",
+            "/v1/otp/verify",
+            Some(&other.key),
+            Some(json!({ "otp_id": id, "code": "123456" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // Expired.
+    let id2 = send_otp("+254712345678").await.body["otp_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    plant(&app, &id2, "111111").await;
+    sqlx::query("UPDATE otps SET expires_at = now() - interval '1 second' WHERE id = $1::uuid")
+        .bind(&id2)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(verify(&id2, "111111").await.body["reason"], "expired");
+
+    // Five wrong guesses kill the code.
+    let id3 = send_otp("+254712345678").await.body["otp_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    plant(&app, &id3, "222222").await;
+    for _ in 0..5 {
+        verify(&id3, "999999").await;
+    }
+    assert_eq!(
+        verify(&id3, "222222").await.body["reason"],
+        "too many attempts"
+    );
+
+    // At most 5 codes per destination per 15 minutes.
+    for _ in 0..2 {
+        assert_eq!(send_otp("+254712345678").await.status, StatusCode::ACCEPTED);
+    }
+    assert_eq!(
+        send_otp("+254712345678").await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        send_otp("+254712345679").await.status,
+        StatusCode::ACCEPTED,
+        "per destination"
+    );
+
+    // Checks on the request.
+    for bad in [
+        json!({ "channel": "sms", "to": "+254700000000", "length": 3 }),
+        json!({ "channel": "sms", "to": "+254700000000", "message": "no code here" }),
+        json!({ "channel": "sms", "to": "not a phone" }),
+        json!({ "channel": "sms", "to": "+254700000000", "ttl_seconds": 10 }),
+    ] {
+        let r = app
+            .public(
+                "POST",
+                "/v1/otp/send",
+                Some(&company.key),
+                Some(bad.clone()),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let (_, viewer) = app.add_member(&company, "viewer").await;
+    let r = app
+        .public(
+            "POST",
+            "/v1/otp/send",
+            Some(&viewer),
+            Some(json!({ "channel": "sms", "to": "+254700000000" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
