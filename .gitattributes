@@ -1,0 +1,15 @@
+# Keep the same bytes on every machine. Database migrations are checksummed:
+# if Git turned their line endings into CRLF on Windows, a database set up from
+# LF files would refuse to start ("VersionMismatch").
+*.sql   text eol=lf
+*.rs    text eol=lf
+*.toml  text eol=lf
+*.pem   text eol=lf
+*.sh    text eol=lf
+*.ts    text eol=lf
+*.vue   text eol=lf
+*.json  text eol=lf
+*.css   text eol=lf
+*.md    text eol=lf
+*.yml   text eol=lf
+*.png   binary
