@@ -21,6 +21,7 @@ pub mod passwords;
 pub mod permissions;
 pub mod providers;
 pub mod routes;
+pub mod routing;
 pub mod scheduler;
 pub mod secrets;
 pub mod security;
@@ -41,6 +42,7 @@ use crate::config::Config;
 use crate::mpesa::MpesaGateway;
 use crate::pacer::Pacer;
 use crate::providers::{EmailProvider, SmsProvider};
+use crate::routing::ProviderRouter;
 use crate::secrets::SecretBox;
 use crate::security::SecurityState;
 
@@ -53,8 +55,13 @@ use crate::security::SecurityState;
 pub struct AppState {
     pub db: PgPool,
     pub config: Arc<Config>,
+    /// The fallback providers from SMS_PROVIDER / EMAIL_PROVIDER. Senders
+    /// should go through `providers` instead, which prefers the accounts
+    /// staff set up in the admin API.
     pub sms: Arc<SmsProvider>,
     pub email: Arc<EmailProvider>,
+    /// Picks the provider account for each send, with failover (routing.rs).
+    pub providers: Arc<ProviderRouter>,
     pub security: Arc<SecurityState>,
     /// How we take M-Pesa payments (or a simulator in development and tests).
     pub mpesa: Arc<MpesaGateway>,
@@ -90,6 +97,8 @@ impl AppState {
         sms: SmsProvider,
         email: EmailProvider,
     ) -> Self {
+        let sms = Arc::new(sms);
+        let email = Arc::new(email);
         AppState {
             db,
             security: Arc::new(SecurityState::from_config(&config)),
@@ -102,8 +111,13 @@ impl AppState {
                 )
                 .expect("SECRETS_ENCRYPTION_KEY(_PREVIOUS) were validated"),
             ),
-            sms: Arc::new(sms),
-            email: Arc::new(email),
+            providers: Arc::new(ProviderRouter::new(
+                sms.clone(),
+                email.clone(),
+                config.app_env != "production",
+            )),
+            sms,
+            email,
             sms_pacer: Arc::new(Pacer::new(config.sms_rate_per_second)),
             email_pacer: Arc::new(Pacer::new(config.email_rate_per_second)),
             webhook_http: crate::webhooks::http_client(config.webhook_allow_private_urls),

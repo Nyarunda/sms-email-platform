@@ -183,9 +183,17 @@ async fn update_level(
 
     // Alert emails are free for the client (they come from us, not from their wallet).
     if let Err(err) = state
-        .email
-        .send(&client.contact_email, &subject, &text, None)
+        .providers
+        .send_email(
+            &state.db,
+            &state.secrets,
+            &client.contact_email,
+            &subject,
+            &text,
+            None,
+        )
         .await
+        .result
     {
         // The notification is already saved, so the client still sees it in the dashboard.
         warn!(

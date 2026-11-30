@@ -14,6 +14,7 @@ mod api_keys;
 mod contacts;
 mod delivery;
 mod messages;
+mod providers;
 mod send;
 pub mod staff;
 mod stats;
@@ -186,6 +187,13 @@ pub fn admin_router(state: AppState) -> Router {
             "/admin/suppressions/{channel}/{recipient}",
             delete(delivery::remove_suppression),
         )
+        // ---- Provider accounts (who delivers SMS and email) ----
+        .route(
+            "/admin/providers",
+            get(providers::list_providers).post(providers::create_provider),
+        )
+        .route("/admin/providers/{id}", patch(providers::update_provider))
+        .route("/admin/providers/{id}/test", post(providers::test_provider))
         // ---- M-Pesa payments nobody could settle automatically ----
         .route(
             "/admin/payments/review",

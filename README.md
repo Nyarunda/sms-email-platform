@@ -299,6 +299,9 @@ curl -s localhost:8080/v1/account/transactions -H "Authorization: Bearer USER"  
 | GET / POST | `/admin/clients` | View: all staff (account managers: assigned only). Create: owner, sub-admin |
 | GET / PATCH | `/admin/clients/{id}` | View: all staff (scoped). Suspend/edit, set `send_rate_per_second`: owner, sub-admin |
 | POST | `/admin/clients/{id}/topups` | Owner, sub-admin |
+| GET | `/admin/providers` | Owner, sub-admin: provider accounts, sending order and health (never credentials) |
+| POST / PATCH | `/admin/providers`, `/admin/providers/{id}` | Owner: add or change a provider account (credentials are write-only) |
+| POST | `/admin/providers/{id}/test` | Owner: send one real test message through one account |
 | GET | `/admin/payments/review` | Owner, sub-admin: M-Pesa payments needing a person |
 | POST | `/admin/payments/{id}/resolve` | Owner, sub-admin: close a payment *in review* as failed, or propose "paid" (with receipt) |
 | POST | `/admin/payments/{id}/approve` | Owner, sub-admin: a **different** person approves a "paid" proposal; credits are added |
@@ -315,6 +318,34 @@ curl -s localhost:8080/v1/account/transactions -H "Authorization: Bearer USER"  
 ---
 
 ## 6. Connecting real providers
+
+**The normal way: provider accounts in the admin API.** An owner adds each account
+while the system runs, with no redeploy:
+
+```bash
+curl -X POST http://127.0.0.1:8081/admin/providers -H "Authorization: Bearer $STAFF" \
+  -H 'Content-Type: application/json' -d '{
+    "name": "Africa'"'"'s Talking (main)", "channel": "sms", "kind": "africastalking",
+    "settings": { "username": "stemic", "sender": "STEMIC" },
+    "secret": { "api_key": "atsk_..." }, "priority": 10 }'
+```
+
+- `settings` are visible; `secret` (API keys) is encrypted and never shown again.
+- Each channel uses its enabled accounts in **priority order** (lower first). If one
+  fails in a way that means the message certainly wasn't sent, the next account is
+  tried straight away. If the reply was lost (it *may* have been sent), the backup is
+  **not** tried, so nobody gets two copies.
+- An account that fails 5 times in a row is skipped for 30 seconds (a circuit breaker),
+  so an outage doesn't slow every message down.
+- `POST /admin/providers/{id}/test` sends one real message through one account, so you
+  can check new keys before switching it on. `GET /admin/providers` shows each
+  account's health, its place in the sending order, and its last error.
+- Kinds: `africastalking` and `http` (SMS), `ses` and `http` (email). `console` and
+  `fail-*` are for testing and are refused in production.
+
+The environment variables below are the **fallback**, used only when a channel has
+no working account. Set `SMS_PROVIDER=database` / `EMAIL_PROVIDER=database` to have no
+fallback: messages then wait (and retry) until an account is set up.
 
 **SMS: Africa's Talking.** Set `SMS_PROVIDER=africastalking`, `AFRICASTALKING_USERNAME`
 and `AFRICASTALKING_API_KEY`. For testing use username `sandbox` with your sandbox key.
