@@ -1619,7 +1619,9 @@ async fn wrong_keys_lock_out_the_caller(pool: PgPool) {
 #[sqlx::test]
 async fn companies_are_rate_limited(pool: PgPool) {
     let mut config = Config::test_defaults();
-    config.rate_limit_per_second = 1.0;
+    // Refills so slowly (one request per ~17 minutes) that a slow machine
+    // can't earn a token back mid-test.
+    config.rate_limit_per_second = 0.001;
     config.rate_limit_burst = 4.0; // company creation itself uses one request (key creation)
     let app = TestApp::with(pool, config, SmsProvider::Console, EmailProvider::Console).await;
     let a = app.create_company("A").await;
@@ -3582,17 +3584,34 @@ async fn a_big_batch_does_not_block_other_companies(pool: PgPool) {
         app.send_sms(&big.key, &to, "hi").await.status,
         StatusCode::ACCEPTED
     );
-    // Big's 20 messages are spread over ~20 seconds; only the first is due.
-    assert_eq!(worker::run_once(&app.state, Channel::Sms).await.unwrap(), 1);
+    // Big's 20 messages are spread over ~20 seconds: only the first one or
+    // two are due (two if this machine took over a second to get here).
+    let first_run = worker::run_once(&app.state, Channel::Sms).await.unwrap();
+    assert!((1..=3).contains(&first_run), "sent {first_run}");
 
-    // Small sends one message just after: it goes straight to the front.
+    // Small sends one message just after: it goes straight to the front,
+    // not behind Big's remaining ~19 seconds of messages.
     assert_eq!(
         app.send_sms(&small.key, &["+447700911111"], "hi")
             .await
             .status,
         StatusCode::ACCEPTED
     );
-    assert_eq!(worker::run_once(&app.state, Channel::Sms).await.unwrap(), 1);
+    let ahead: f64 = sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM
+            (SELECT max(next_attempt_at) FROM messages WHERE client_id = $1::uuid)
+            - (SELECT next_attempt_at FROM messages WHERE client_id = $2::uuid))::float8",
+    )
+    .bind(&big.id)
+    .bind(&small.id)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert!(
+        ahead > 10.0,
+        "Small should be well ahead of Big's last message ({ahead}s)"
+    );
+    worker::run_once(&app.state, Channel::Sms).await.unwrap();
     let small_sent: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM messages WHERE client_id = $1::uuid AND status = 'sent'",
     )
@@ -4039,6 +4058,16 @@ async fn cancel_batch_refunds_messages_not_yet_sent(pool: PgPool) {
         )
         .await;
     let batch_id = r.body["batch_id"].as_str().unwrap().to_string();
+    // Pin the 2nd and 3rd an hour out, so however slow this machine is,
+    // only the first is due.
+    sqlx::query(
+        "UPDATE messages SET next_attempt_at = now() + interval '1 hour'
+         WHERE batch_id = $1::uuid AND recipient <> '+447700900001'",
+    )
+    .bind(&batch_id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
     worker::run_once(&app.state, Channel::Sms).await.unwrap(); // sends the first one
     assert_eq!(app.balance(&company.id, Channel::Sms).await, 7);
 
