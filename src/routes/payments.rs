@@ -7,6 +7,7 @@
 //!     number? Unknown numbers are refused, so the customer's money isn't taken.
 //!   * CONFIRMATION: the payment happened. We add credits at the company's
 //!     price; an unknown account number waits for staff ("unmatched").
+//!
 //! Each M-Pesa transaction id is recorded once, so a repeated confirmation
 //! never adds credits twice.
 //!
