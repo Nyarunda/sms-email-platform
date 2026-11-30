@@ -9690,6 +9690,8 @@ mod smtp_client {
         conn: Option<BufReader<Box<dyn Io>>>,
     }
 
+    /// The test CA the client trusts, and the server certificate it signed.
+    pub const CA: &[u8] = include_bytes!("fixtures/smtp-test-ca.pem");
     pub const CERT: &[u8] = include_bytes!("fixtures/smtp-test-cert.pem");
     pub const KEY: &[u8] = include_bytes!("fixtures/smtp-test-key.pem");
 
@@ -9744,7 +9746,7 @@ mod smtp_client {
             let plain = self.conn.take().unwrap().into_inner();
             let mut roots = RootCertStore::empty();
             roots
-                .add(CertificateDer::from_pem_slice(CERT).unwrap())
+                .add(CertificateDer::from_pem_slice(CA).unwrap())
                 .unwrap();
             let config = ClientConfig::builder_with_provider(Arc::new(
                 tokio_rustls::rustls::crypto::ring::default_provider(),
