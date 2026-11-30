@@ -5578,7 +5578,7 @@ async fn staff_can_send_a_test_message_through_one_account(pool: PgPool) {
         .as_owner(
             "POST",
             &format!("/admin/providers/{works}/test"),
-            Some(json!({ "to": "0712345678" })),
+            Some(json!({ "to": "+254712345678" })),
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
@@ -5588,7 +5588,7 @@ async fn staff_can_send_a_test_message_through_one_account(pool: PgPool) {
         .as_owner(
             "POST",
             &format!("/admin/providers/{fails}/test"),
-            Some(json!({ "to": "0712345678" })),
+            Some(json!({ "to": "+254712345678" })),
         )
         .await;
     assert_eq!(r.body["sent"], false);
