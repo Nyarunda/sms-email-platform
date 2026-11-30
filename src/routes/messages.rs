@@ -82,6 +82,7 @@ pub async fn send_sms(
             .map(|r| NewMessage::plain(r, credits_each))
             .collect(),
         hold: None,
+        premium: None,
     };
     batch.hold = super::approvals::hold_for(&state, &client, batch.messages.len()).await?;
     let key = super::idempotency_key(&headers)?;
@@ -145,6 +146,7 @@ pub async fn send_email(
             .map(|r| NewMessage::plain(r, 1)) // 1 credit per email
             .collect(),
         hold: None,
+        premium: None,
     };
     batch.hold = super::approvals::hold_for(&state, &client, batch.messages.len()).await?;
     let key = super::idempotency_key(&headers)?;

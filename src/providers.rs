@@ -207,7 +207,7 @@ impl SmsProvider {
                 let from = sender
                     .filter(|s| !s.is_empty())
                     .unwrap_or(default_sender.as_str());
-                send_africastalking(client, url, username, api_key, to, text, from).await
+                send_africastalking(client, url, username, api_key, to, text, from, None).await
             }
             SmsProvider::Http {
                 client,
@@ -223,8 +223,72 @@ impl SmsProvider {
     }
 }
 
+/// Premium-rate details: the service keyword, and for on-demand replies
+/// the network's linkId of the message being answered.
+#[derive(Debug, Clone, Copy)]
+pub struct Premium<'a> {
+    pub keyword: &'a str,
+    pub link_id: Option<&'a str>,
+}
+
+impl SmsProvider {
+    /// Can this provider send premium-rate SMS? (Only Africa's Talking, and
+    /// the test kinds.)
+    pub fn supports_premium(&self) -> bool {
+        matches!(
+            self,
+            SmsProvider::AfricasTalking { .. } | SmsProvider::Console | SmsProvider::Failing { .. }
+        )
+    }
+
+    /// Sends one premium-rate SMS FROM the premium shortcode; the person is
+    /// charged by their network.
+    pub async fn send_premium(
+        &self,
+        to: &str,
+        text: &str,
+        shortcode: &str,
+        premium: Premium<'_>,
+    ) -> Result<String, SendError> {
+        match self {
+            SmsProvider::AfricasTalking {
+                client,
+                url,
+                username,
+                api_key,
+                ..
+            } => {
+                send_africastalking(
+                    client,
+                    url,
+                    username,
+                    api_key,
+                    to,
+                    text,
+                    shortcode,
+                    Some(premium),
+                )
+                .await
+            }
+            SmsProvider::Console => {
+                tracing::info!(
+                    "[CONSOLE PREMIUM SMS] from={shortcode} keyword={} to={}",
+                    premium.keyword,
+                    crate::security::mask_recipient(to)
+                );
+                Ok(format!("console-premium-{}", Uuid::new_v4()))
+            }
+            SmsProvider::Failing { kind } => Err(simulated_failure(*kind)),
+            SmsProvider::NotConfigured | SmsProvider::Http { .. } => Err(SendError::temporary(
+                "no SMS provider that can send premium-rate SMS is set up (needs Africa's Talking)",
+            )),
+        }
+    }
+}
+
 /// Africa's Talking: POST form fields to /version1/messaging with an `apiKey`
 /// header. The reply lists each recipient with a `statusCode`.
+#[allow(clippy::too_many_arguments)]
 async fn send_africastalking(
     client: &reqwest::Client,
     url: &str,
@@ -233,11 +297,20 @@ async fn send_africastalking(
     to: &str,
     text: &str,
     from: &str,
+    premium: Option<Premium<'_>>,
 ) -> Result<String, SendError> {
     let mut fields = vec![("username", username), ("to", to), ("message", text)];
     // In the sandbox, and until a sender ID is approved, leave `from` out.
     if !from.is_empty() {
         fields.push(("from", from));
+    }
+    // Premium: bulkSMSMode=0 charges the RECIPIENT; keyword names the service.
+    if let Some(premium) = premium {
+        fields.push(("keyword", premium.keyword));
+        fields.push(("bulkSMSMode", "0"));
+        if let Some(link_id) = premium.link_id {
+            fields.push(("linkId", link_id));
+        }
     }
 
     let response = client

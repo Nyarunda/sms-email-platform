@@ -914,6 +914,7 @@ pub async fn send_survey(
         body,
         body_html: None,
         hold: None,
+        premium: None,
     };
     batch.hold = super::approvals::hold_for(&state, &client, batch.messages.len()).await?;
     match sending::queue_batch(&state, client.client_id, None, batch).await {
@@ -988,6 +989,7 @@ pub async fn continue_sms_survey(
         body: screen.text,
         body_html: None,
         hold: None,
+        premium: None,
     };
     if let Err(err) = sending::queue_batch(state, client_id, None, batch).await {
         tracing::warn!(
