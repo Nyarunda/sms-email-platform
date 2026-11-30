@@ -83,6 +83,10 @@ struct Job {
     body_html: Option<String>,
     /// The company's own From address, if it chose one (email only).
     from_address: Option<String>,
+    /// WhatsApp only: the template's name at Meta, its language and values.
+    wa_template: Option<String>,
+    wa_language: Option<String>,
+    wa_params: Option<Vec<String>>,
 }
 
 /// What happened when we tried to send one message.
@@ -146,6 +150,7 @@ pub async fn run_once(state: &AppState, channel: Channel) -> Result<usize, AppEr
     let concurrency = match channel {
         Channel::Sms => state.config.sms_concurrency,
         Channel::Email => state.config.email_concurrency,
+        Channel::Whatsapp => state.config.whatsapp_concurrency,
     };
 
     // `buffer_unordered` keeps up to `concurrency` sends running at once;
@@ -260,11 +265,14 @@ const CLAIM_RESEND: &str = "WITH picked AS (
          next_attempt_at = now() + make_interval(secs => $3),
          lease_token = $4
      FROM picked, batches b
+     LEFT JOIN whatsapp_templates t ON t.id = b.wa_template_id
      WHERE m.id = picked.id AND b.id = m.batch_id
      RETURNING m.id, m.recipient, m.attempts, b.sender_id,
                COALESCE(m.subject_override, b.subject) AS subject,
                COALESCE(m.body_override, b.body) AS body,
-               COALESCE(m.body_html_override, b.body_html) AS body_html, b.from_address";
+               COALESCE(m.body_html_override, b.body_html) AS body_html, b.from_address,
+               t.meta_name AS wa_template, t.language AS wa_language,
+               COALESCE(m.wa_params, b.wa_params) AS wa_params";
 
 const CLAIM_QUEUED_ONLY: &str = "WITH picked AS (
          SELECT id FROM messages
@@ -281,11 +289,14 @@ const CLAIM_QUEUED_ONLY: &str = "WITH picked AS (
          next_attempt_at = now() + make_interval(secs => $3),
          lease_token = $4
      FROM picked, batches b
+     LEFT JOIN whatsapp_templates t ON t.id = b.wa_template_id
      WHERE m.id = picked.id AND b.id = m.batch_id
      RETURNING m.id, m.recipient, m.attempts, b.sender_id,
                COALESCE(m.subject_override, b.subject) AS subject,
                COALESCE(m.body_override, b.body) AS body,
-               COALESCE(m.body_html_override, b.body_html) AS body_html, b.from_address";
+               COALESCE(m.body_html_override, b.body_html) AS body_html, b.from_address,
+               t.meta_name AS wa_template, t.language AS wa_language,
+               COALESCE(m.wa_params, b.wa_params) AS wa_params";
 
 /// Takes the next group of due messages and marks them 'sending'.
 async fn claim_jobs(
@@ -311,6 +322,7 @@ async fn send_one(state: &AppState, channel: Channel, job: &Job) -> Outcome {
     let pacer = match channel {
         Channel::Sms => &state.sms_pacer,
         Channel::Email => &state.email_pacer,
+        Channel::Whatsapp => &state.whatsapp_pacer,
     };
     // Wait for our slot under the provider's rate limit.
     pacer.wait_turn().await;
@@ -342,6 +354,23 @@ async fn send_one(state: &AppState, channel: Channel, job: &Job) -> Outcome {
                     subject,
                     &job.body,
                     job.body_html.as_deref(),
+                )
+                .await
+        }
+        Channel::Whatsapp => {
+            // A WhatsApp batch always has a template (checked when queued).
+            let template = job.wa_template.as_deref().unwrap_or("");
+            let language = job.wa_language.as_deref().unwrap_or("en");
+            let params = job.wa_params.as_deref().unwrap_or(&[]);
+            state
+                .providers
+                .send_whatsapp(
+                    &state.db,
+                    &state.secrets,
+                    &job.recipient,
+                    template,
+                    language,
+                    params,
                 )
                 .await
         }

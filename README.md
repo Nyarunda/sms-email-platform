@@ -482,6 +482,30 @@ keyword list shows message counts (votes, entries, sign-ups).
 after 5 wrong guesses, are stored only as hashes, and a destination gets at most 5
 codes per 15 minutes.
 
+## 6g. WhatsApp
+
+**Connecting.** Staff add the platform's WhatsApp Business account once:
+`POST /admin/providers {"channel": "whatsapp", "kind": "whatsapp_cloud", "settings":
+{"phone_number_id": "...", "waba_id": "..."}, "secret": {"access_token": "...",
+"app_secret": "...", "verify_token": "<any random text>"}}`. In Meta's app dashboard set
+the webhook URL to `https://<your api>/webhooks/whatsapp/<account id>` with the same
+verify token, and subscribe to `messages`. Every webhook is checked against
+`X-Hub-Signature-256` (HMAC of the body with the app secret); unsigned calls get 404.
+
+**Templates.** WhatsApp only lets businesses start conversations with templates Meta
+has approved. `POST /v1/whatsapp/templates {"name": "order_shipped", "language": "en",
+"category": "utility", "body": "Hi {{1}}, order {{2}} is on its way.", "examples":
+["Jane", "A42"]}` submits one (registered as `c<company>_order_shipped` so companies
+can't collide); `POST /v1/whatsapp/templates/{id}/refresh` asks Meta for its status.
+
+**Sending.** `POST /v1/whatsapp {"to": [...], "template_id": "...", "params": ["friend",
+"A1"], "per_recipient": {"+2547...": ["Jane", "A42"]}}`. WhatsApp has its own credit
+balance (top up with `"channel": "whatsapp"`); a message costs
+`WHATSAPP_<CATEGORY>_CREDITS` (marketing 5, utility and authentication 1 by default),
+refunded if it finally fails. Delivery and read receipts update the message; replies
+go to the company that messaged that person in the last 24 hours, in `GET /v1/inbound`
+and as `message.received` webhooks.
+
 ## 7. Selling credits with M-Pesa
 
 Companies buy credits themselves (`POST /v1/topups/mpesa`): they get the M-Pesa PIN

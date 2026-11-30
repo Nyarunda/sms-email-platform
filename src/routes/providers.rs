@@ -21,6 +21,8 @@
 //!                        secret:   access_key_id + secret_access_key, or none
 //!                                  to use the server's IAM role
 //!   http (email)         settings: url (https), from         secret: api_key
+//!   whatsapp_cloud       settings: phone_number_id, waba_id, graph_version?
+//!                        secret:   access_token, app_secret, verify_token
 //!   console, fail-temporary, fail-permanent: test kinds, refused in production
 
 use axum::extract::{Path, State};
@@ -112,6 +114,7 @@ fn kind_fits(purpose: Purpose, kind: &str) -> bool {
             matches!(kind, "africastalking" | "http") || is_test_kind(kind)
         }
         Purpose::Send(Channel::Email) => matches!(kind, "ses" | "http") || is_test_kind(kind),
+        Purpose::Send(Channel::Whatsapp) => kind == "whatsapp_cloud" || is_test_kind(kind),
         Purpose::Payments => matches!(kind, "pesapal" | "console" | "fail-permanent"),
     }
 }
@@ -171,6 +174,9 @@ async fn check_builds(
         Purpose::Send(Channel::Email) => EmailProvider::from_account(kind, settings, secret)
             .await
             .map(|_| ()),
+        Purpose::Send(Channel::Whatsapp) => {
+            crate::whatsapp::WhatsappProvider::from_account(kind, settings, secret).map(|_| ())
+        }
         Purpose::Payments => CardGateway::from_account(kind, settings, secret).map(|_| ()),
     };
     built.map_err(AppError::BadRequest)
@@ -581,6 +587,17 @@ pub async fn test_provider(
                 .await
                 .map_err(AppError::BadRequest)?;
             provider.send(&to, "Stemic provider test", text, None).await
+        }
+        Channel::Whatsapp => {
+            let to = normalize_phone(to)
+                .ok_or_else(|| AppError::BadRequest("to must be a phone number".into()))?;
+            let provider =
+                crate::whatsapp::WhatsappProvider::from_account(&row.kind, &row.settings, &secret)
+                    .map_err(AppError::BadRequest)?;
+            // Meta gives every business the "hello_world" template for tests.
+            provider
+                .send_template(&to, "hello_world", "en_US", &[])
+                .await
         }
     };
 

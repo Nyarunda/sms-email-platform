@@ -214,6 +214,8 @@ pub async fn receive(
                 sender_id: Some(number.clone()),
                 from_address: None,
                 urgent: true,
+                wa_template_id: None,
+                wa_params: None,
                 subject: None,
                 messages: vec![NewMessage::plain(from_number.clone(), sms_segments(&reply))],
                 body: reply,

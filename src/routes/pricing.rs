@@ -36,7 +36,7 @@ pub async fn price_list(
     State(state): State<AppState>,
 ) -> Result<Json<Value>, AppError> {
     let mut out = serde_json::Map::new();
-    for channel in [Channel::Sms, Channel::Email] {
+    for channel in [Channel::Sms, Channel::Email, Channel::Whatsapp] {
         let tiers = pricing::tiers(&state.db, channel).await?;
         let negotiated = pricing::negotiated(&state.db, client.client_id, channel).await?;
         out.insert(
@@ -85,7 +85,7 @@ pub async fn admin_price_list(
     State(state): State<AppState>,
 ) -> Result<Json<Value>, AppError> {
     let mut out = serde_json::Map::new();
-    for channel in [Channel::Sms, Channel::Email] {
+    for channel in [Channel::Sms, Channel::Email, Channel::Whatsapp] {
         let tiers = pricing::tiers(&state.db, channel).await?;
         out.insert(
             channel.as_str().into(),

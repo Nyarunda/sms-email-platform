@@ -82,6 +82,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Channel::Email,
             stop_rx.clone(),
         )));
+        background.push(tokio::spawn(worker::run(
+            state.clone(),
+            Channel::Whatsapp,
+            stop_rx.clone(),
+        )));
     }
     background.push(tokio::spawn(alerts::run(state.clone(), stop_rx.clone())));
     background.push(tokio::spawn(topups::run_reconciler(

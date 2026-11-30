@@ -48,6 +48,7 @@ pub fn default_price(config: &Config, channel: Channel) -> i64 {
     match channel {
         Channel::Sms => config.sms_price_cents,
         Channel::Email => config.email_price_cents,
+        Channel::Whatsapp => config.whatsapp_price_cents,
     }
 }
 
@@ -69,6 +70,7 @@ pub async fn negotiated(
     let column = match channel {
         Channel::Sms => "sms_price_cents",
         Channel::Email => "email_price_cents",
+        Channel::Whatsapp => "whatsapp_price_cents",
     };
     // `column` is one of two fixed names, never user input.
     let sql = format!("SELECT {column} FROM clients WHERE id = $1");

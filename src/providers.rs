@@ -78,7 +78,7 @@ impl SendError {
             message,
         )
     }
-    fn uncertain(message: impl Into<String>) -> Self {
+    pub(crate) fn uncertain(message: impl Into<String>) -> Self {
         Self::new(FailureKind::Uncertain, message)
     }
     /// Might trying again ever work?

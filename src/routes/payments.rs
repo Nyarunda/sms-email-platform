@@ -450,6 +450,12 @@ pub async fn assign_paybill(
     Json(req): Json<Assign>,
 ) -> Result<(StatusCode, Json<Value>), AppError> {
     let note = note_of(&req.note)?;
+    if req.channel == Channel::Whatsapp {
+        return Err(AppError::BadRequest(
+            "Paybill payments buy sms or email credits; use card or M-Pesa prompts for WhatsApp"
+                .into(),
+        ));
+    }
     let (payment, status) = load_c2b(&state, id).await?;
     if status != "unmatched" {
         return Err(AppError::Conflict(

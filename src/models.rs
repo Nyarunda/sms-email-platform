@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 pub enum Channel {
     Sms,
     Email,
+    /// Template messages through the WhatsApp Business (Cloud) API.
+    Whatsapp,
 }
 
 impl Channel {
@@ -22,6 +24,7 @@ impl Channel {
         match self {
             Channel::Sms => "sms",
             Channel::Email => "email",
+            Channel::Whatsapp => "whatsapp",
         }
     }
 
@@ -37,6 +40,7 @@ impl Channel {
         match text {
             "sms" => Some(Channel::Sms),
             "email" => Some(Channel::Email),
+            "whatsapp" => Some(Channel::Whatsapp),
             _ => None,
         }
     }
@@ -45,6 +49,7 @@ impl Channel {
         match self {
             Channel::Sms => "sms_credits",
             Channel::Email => "email_credits",
+            Channel::Whatsapp => "whatsapp_credits",
         }
     }
 
@@ -52,6 +57,7 @@ impl Channel {
         match self {
             Channel::Sms => "sms_alert_level",
             Channel::Email => "email_alert_level",
+            Channel::Whatsapp => "whatsapp_alert_level",
         }
     }
 
@@ -59,6 +65,7 @@ impl Channel {
         match self {
             Channel::Sms => "sms_warning_at",
             Channel::Email => "email_warning_at",
+            Channel::Whatsapp => "whatsapp_warning_at",
         }
     }
 }
