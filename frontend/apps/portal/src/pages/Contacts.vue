@@ -97,7 +97,7 @@ const columns: Column[] = [
 </script>
 
 <template>
-  <PageHeader title="Contacts" :description="`${formatNumber(contacts.data.value.total)} people you can message.`">
+  <PageHeader title="Contacts" :description="`${formatNumber(contacts.data.value.total)} ${contacts.data.value.total === 1 ? 'person' : 'people'} you can message.`">
     <template #actions>
       <Button size="sm" variant="outline" @click="importing = true"><Upload /> Import CSV</Button>
       <Button size="sm" @click="adding = true"><Plus /> Add contact</Button>
