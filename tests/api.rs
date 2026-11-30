@@ -8441,3 +8441,295 @@ async fn big_sends_wait_for_a_second_person(pool: PgPool) {
         "queued"
     );
 }
+
+// ===========================================================================
+// 33. Premium-rate SMS
+// ===========================================================================
+
+async fn at_form(app: &TestApp, path: &str, fields: &[(&str, &str)]) -> Reply {
+    let request = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(sms_email_platform::providers::form_encode(
+            fields,
+        )))
+        .unwrap();
+    send(&app.public, request).await
+}
+
+#[sqlx::test]
+async fn premium_services_charge_the_person_and_share_revenue(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let other = app.create_company("Other").await;
+    app.top_up(&company.id, "sms", 10).await;
+
+    let service = |keyword: &str, kind: &str, price: i32| {
+        json!({ "client_id": company.id, "name": format!("{keyword} service"), "number": "22555",
+                "keyword": keyword, "kind": kind, "price_cents": price, "company_share_bp": 4000 })
+    };
+    for bad in [
+        json!({ "client_id": company.id, "name": "x", "number": "+254700000000", "keyword": "NEWS",
+                "kind": "on_demand", "price_cents": 1000, "company_share_bp": 4000 }),
+        service("N", "on_demand", 1000),
+        service("NEWS", "monthly", 1000),
+        service("NEWS", "on_demand", 0),
+    ] {
+        let r = app
+            .as_owner("POST", "/admin/premium-services", Some(bad.clone()))
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let r = app
+        .as_owner(
+            "POST",
+            "/admin/premium-services",
+            Some(service("news", "on_demand", 1000)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.body["keyword"], "NEWS");
+    let on_demand = r.body["id"].as_str().unwrap().to_string();
+    let r = app
+        .as_owner(
+            "POST",
+            "/admin/premium-services",
+            Some(service("NEWS", "on_demand", 1000)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    let r = app
+        .as_owner(
+            "POST",
+            "/admin/premium-services",
+            Some(service("DAILY", "subscription", 500)),
+        )
+        .await;
+    let subscription = r.body["id"].as_str().unwrap().to_string();
+    let mine = app
+        .public("GET", "/v1/premium/services", Some(&company.key), None)
+        .await;
+    assert_eq!(mine.body.as_array().unwrap().len(), 2);
+    let theirs = app
+        .public("GET", "/v1/premium/services", Some(&other.key), None)
+        .await;
+    assert_eq!(theirs.body.as_array().unwrap().len(), 0);
+
+    // On demand: someone texts NEWS; the company answers once (they pay).
+    let inbound_path = format!("/webhooks/africastalking-inbound/{DELIVERY_SECRET}");
+    let r = at_form(
+        &app,
+        &inbound_path,
+        &[
+            ("to", "22555"),
+            ("from", "+254712000001"),
+            ("text", "news today"),
+            ("id", "P1"),
+            ("linkId", "LINK-1"),
+        ],
+    )
+    .await;
+    assert_eq!(r.body["action"], "received", "{:?}", r.body);
+    let inbound = app
+        .public("GET", "/v1/inbound", Some(&company.key), None)
+        .await;
+    let inbound_id = inbound.body[0]["id"].as_i64().unwrap();
+    let answer = json!({ "inbound_id": inbound_id, "message": "Today's headlines..." });
+    let r = app
+        .public(
+            "POST",
+            "/v1/premium/reply",
+            Some(&other.key),
+            Some(answer.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = app
+        .public(
+            "POST",
+            "/v1/premium/reply",
+            Some(&company.key),
+            Some(answer.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    assert_eq!(r.body["credits_charged"], 0);
+    assert_eq!(
+        app.balance(&company.id, Channel::Sms).await,
+        10,
+        "the company pays nothing"
+    );
+    let r = app
+        .public(
+            "POST",
+            "/v1/premium/reply",
+            Some(&company.key),
+            Some(answer),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "one reply per text");
+    let (link, sender): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT m.premium_link_id, b.sender_id FROM messages m JOIN batches b ON b.id = m.batch_id",
+    )
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        (link.as_deref(), sender.as_deref()),
+        (Some("LINK-1"), Some("22555"))
+    );
+
+    // An ordinary text can't get a premium reply.
+    app.public(
+        "POST",
+        "/v1/keywords",
+        Some(&company.owner),
+        Some(json!({ "number": "22555", "keyword": "HELLO" })),
+    )
+    .await;
+    at_form(
+        &app,
+        &inbound_path,
+        &[
+            ("to", "22555"),
+            ("from", "+254712000009"),
+            ("text", "hello"),
+            ("id", "P2"),
+        ],
+    )
+    .await;
+    let inbound = app
+        .public("GET", "/v1/inbound", Some(&company.key), None)
+        .await;
+    let plain_id = inbound.body[0]["id"].as_i64().unwrap();
+    let r = app
+        .public(
+            "POST",
+            "/v1/premium/reply",
+            Some(&company.key),
+            Some(json!({ "inbound_id": plain_id, "message": "hi" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+
+    // Subscriptions come from the network.
+    let sub_path = format!("/webhooks/africastalking-subscription/{DELIVERY_SECRET}");
+    for (phone, update) in [
+        ("+254712000001", "addition"),
+        ("+254712000002", "addition"),
+        ("+254712000002", "deletion"),
+    ] {
+        let r = at_form(
+            &app,
+            &sub_path,
+            &[
+                ("phoneNumber", phone),
+                ("shortCode", "22555"),
+                ("keyword", "daily"),
+                ("updateType", update),
+            ],
+        )
+        .await;
+        assert_eq!(r.body["matched"], true, "{:?}", r.body);
+    }
+    let r = at_form(
+        &app,
+        "/webhooks/africastalking-subscription/guess",
+        &[("phoneNumber", "+254712000003")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let subs = app
+        .public(
+            "GET",
+            &format!("/v1/premium/services/{subscription}/subscribers"),
+            Some(&company.key),
+            None,
+        )
+        .await;
+    assert_eq!(subs.body.as_array().unwrap().len(), 2);
+    let broadcast = json!({ "message": "Your daily tip" });
+    let r = app
+        .public(
+            "POST",
+            &format!("/v1/premium/services/{on_demand}/send"),
+            Some(&company.key),
+            Some(broadcast.clone()),
+        )
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::BAD_REQUEST,
+        "on-demand services don't broadcast"
+    );
+    let (_, viewer) = app.add_member(&company, "viewer").await;
+    let r = app
+        .public(
+            "POST",
+            &format!("/v1/premium/services/{subscription}/send"),
+            Some(&viewer),
+            Some(broadcast.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = app
+        .public(
+            "POST",
+            &format!("/v1/premium/services/{subscription}/send"),
+            Some(&company.key),
+            Some(broadcast),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    assert_eq!(r.body["messages"], 1, "cancelled subscribers are left out");
+
+    // Sent through a provider that can do premium; revenue counts delivered ones.
+    assert_eq!(worker::run_once(&app.state, Channel::Sms).await.unwrap(), 2);
+    assert_eq!(
+        app.count(
+            "SELECT COUNT(*) FROM messages WHERE provider_message_id LIKE 'console-premium-%'"
+        )
+        .await,
+        2
+    );
+    sqlx::query("UPDATE messages SET delivery_status = 'delivered'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let revenue = app
+        .public("GET", "/v1/premium/revenue", Some(&company.owner), None)
+        .await;
+    assert_eq!(revenue.status, StatusCode::OK, "{:?}", revenue.body);
+    assert_eq!(revenue.body["gross_cents"], 1500);
+    assert_eq!(revenue.body["company_share_cents"], 600);
+    let all = app.as_owner("GET", "/admin/premium-revenue", None).await;
+    assert_eq!(all.body["services"].as_array().unwrap().len(), 2);
+    let r = app
+        .as_owner("GET", "/admin/premium-revenue?month=2026-13", None)
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    // Switched off: no more sends; price changes don't rewrite the past.
+    let r = app
+        .as_owner(
+            "PATCH",
+            &format!("/admin/premium-services/{subscription}"),
+            Some(json!({ "is_active": false, "price_cents": 900 })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let r = app
+        .public(
+            "POST",
+            &format!("/v1/premium/services/{subscription}/send"),
+            Some(&company.key),
+            Some(json!({ "message": "x" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    let revenue = app
+        .public("GET", "/v1/premium/revenue", Some(&company.owner), None)
+        .await;
+    assert_eq!(revenue.body["gross_cents"], 1500);
+}

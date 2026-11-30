@@ -547,6 +547,26 @@ admins (`campaigns:approve`) see them in `GET /v1/approvals` (and a notification
 Scheduled sends follow the same rule, judged by who scheduled them. The submitter can
 withdraw a held send with `/cancel`; undecided ones are rejected after 7 days.
 
+## 6j. Premium-rate SMS
+
+Messages the **person** pays for on their phone bill, with a revenue share for the
+company. Staff set services up (prices and shares are agreed with the networks):
+`POST /admin/premium-services {"client_id": "...", "name": "News", "number": "22555",
+"keyword": "NEWS", "kind": "on_demand", "price_cents": 1000, "company_share_bp": 4000}`.
+
+- **On demand.** Someone texts "NEWS ..." to 22555; it shows in `GET /v1/inbound` and the
+  company answers once with `POST /v1/premium/reply {"inbound_id": 123, "message": "..."}`
+  (sent with the network's `linkId`, `keyword` and `bulkSMSMode=0`).
+- **Subscription.** Point Africa's Talking's subscription callback at
+  `https://<your api>/webhooks/africastalking-subscription/<DELIVERY_WEBHOOK_SECRET>`;
+  sign-ups and cancellations keep `GET /v1/premium/services/{id}/subscribers` current, and
+  `POST /v1/premium/services/{id}/send {"message": "..."}` texts every active subscriber.
+
+The company spends no credits on these. Only Africa's Talking accounts send them (others
+are skipped by the router). `GET /v1/premium/revenue?month=2026-11` (company) and
+`GET /admin/premium-revenue` show sent, delivered, what people paid for delivered messages
+and the company's share, using the price at the time each batch was sent.
+
 ## 7. Selling credits with M-Pesa
 
 Companies buy credits themselves (`POST /v1/topups/mpesa`): they get the M-Pesa PIN

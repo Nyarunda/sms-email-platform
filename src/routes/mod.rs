@@ -20,6 +20,7 @@ pub mod invoices;
 mod messages;
 pub mod otp;
 pub mod payments;
+pub mod premium;
 mod pricing;
 pub(crate) mod providers;
 mod send;
@@ -131,6 +132,22 @@ pub fn public_router(state: AppState) -> Router {
         .route(
             "/webhooks/africastalking-inbound/{secret}",
             post(two_way::africastalking_inbound),
+        )
+        // ---- Premium-rate SMS ----
+        .route("/v1/premium/services", get(premium::list))
+        .route(
+            "/v1/premium/services/{id}/subscribers",
+            get(premium::subscribers),
+        )
+        .route(
+            "/v1/premium/services/{id}/send",
+            post(premium::send_to_subscribers),
+        )
+        .route("/v1/premium/reply", post(premium::reply))
+        .route("/v1/premium/revenue", get(premium::company_revenue))
+        .route(
+            "/webhooks/africastalking-subscription/{secret}",
+            post(premium::africastalking_subscription),
         )
         // ---- USSD menus and surveys ----
         .route("/v1/flows", get(flows::list).post(flows::create))
@@ -335,6 +352,12 @@ pub fn admin_router(state: AppState) -> Router {
             "/admin/inbound-numbers",
             get(two_way::admin_list_numbers).post(two_way::admin_set_number),
         )
+        .route(
+            "/admin/premium-services",
+            get(premium::admin_list).post(premium::admin_create),
+        )
+        .route("/admin/premium-services/{id}", patch(premium::admin_update))
+        .route("/admin/premium-revenue", get(premium::admin_revenue))
         .route(
             "/admin/ussd-codes",
             get(flows::admin_list_codes).post(flows::admin_set_code),

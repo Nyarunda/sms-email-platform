@@ -127,11 +127,22 @@ pub async fn receive(
     .bind(&keyword_text)
     .fetch_optional(&state.db)
     .await?;
-    let client_id = match (&owner, &keyword) {
-        (Some(Some(dedicated)), _) => Some(*dedicated),
-        (_, Some((_, keyword_client, _, _))) => Some(*keyword_client),
+    // A premium on-demand service on this code and keyword?
+    let premium: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT id, client_id FROM premium_services
+         WHERE number = $1 AND keyword = $2 AND kind = 'on_demand' AND is_active",
+    )
+    .bind(&number)
+    .bind(&keyword_text)
+    .fetch_optional(&state.db)
+    .await?;
+    let client_id = match (&owner, &keyword, &premium) {
+        (Some(Some(dedicated)), _, _) => Some(*dedicated),
+        (_, Some((_, keyword_client, _, _)), _) => Some(*keyword_client),
+        (_, _, Some((_, premium_client))) => Some(*premium_client),
         _ => None,
     };
+    let premium_service = premium.filter(|p| Some(p.1) == client_id).map(|p| p.0);
     // On a dedicated number a keyword only counts if it's the owner's.
     let keyword = keyword.filter(|k| Some(k.1) == client_id);
 
@@ -144,8 +155,8 @@ pub async fn receive(
 
     let mut tx = state.db.begin().await?;
     let inbound_id: Option<i64> = sqlx::query_scalar(
-        "INSERT INTO inbound_messages (client_id, number, from_number, text, keyword_id, action, provider_message_id, link_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        "INSERT INTO inbound_messages (client_id, number, from_number, text, keyword_id, action, provider_message_id, link_id, premium_service_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (provider_message_id) DO NOTHING
          RETURNING id",
     )
@@ -157,6 +168,7 @@ pub async fn receive(
     .bind(action)
     .bind(provider_id)
     .bind(link_id)
+    .bind(premium_service)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(inbound_id) = inbound_id else {
@@ -237,6 +249,7 @@ pub async fn receive(
                 body: reply,
                 body_html: None,
                 hold: None,
+                premium: None,
             };
             if let Err(err) = sending::queue_batch(state, client_id, None, batch).await {
                 tracing::warn!("auto-reply for inbound {inbound_id} not sent: {err:?}");

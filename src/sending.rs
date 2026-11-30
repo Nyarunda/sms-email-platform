@@ -50,6 +50,8 @@ pub struct NewMessage {
     pub body_html: Option<String>,
     /// WhatsApp: this recipient's own template values (None = the batch's).
     pub wa_params: Option<Vec<String>>,
+    /// Premium on-demand reply: the network's linkId of the text it answers.
+    pub premium_link_id: Option<String>,
 }
 
 impl NewMessage {
@@ -61,6 +63,7 @@ impl NewMessage {
             subject: None,
             body_html: None,
             wa_params: None,
+            premium_link_id: None,
         }
     }
 }
@@ -82,6 +85,17 @@ pub struct NewBatch {
     pub messages: Vec<NewMessage>,
     /// Some = held until someone approves it (see routes/approvals.rs).
     pub hold: Option<Hold>,
+    /// Some = premium-rate: the person pays (see routes/premium.rs).
+    pub premium: Option<PremiumBatch>,
+}
+
+/// A premium-rate batch: which service, at what price and share.
+#[derive(Debug, Clone)]
+pub struct PremiumBatch {
+    pub service_id: Uuid,
+    pub keyword: String,
+    pub price_cents: i32,
+    pub share_bp: i32,
 }
 
 /// Who submitted a batch that waits for approval.
@@ -162,8 +176,9 @@ pub async fn queue_batch(
     let batch_id: Uuid = sqlx::query_scalar(
         "INSERT INTO batches
             (client_id, channel, sender_id, subject, body, total_messages, credits_charged, idempotency_key,
-             body_html, from_address, wa_template_id, wa_params)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+             body_html, from_address, wa_template_id, wa_params,
+             premium_service_id, premium_keyword, premium_price_cents, premium_share_bp)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
          RETURNING id",
     )
     .bind(client_id)
@@ -178,6 +193,10 @@ pub async fn queue_batch(
     .bind(&batch.from_address)
     .bind(batch.wa_template_id)
     .bind(&batch.wa_params)
+    .bind(batch.premium.as_ref().map(|p| p.service_id))
+    .bind(batch.premium.as_ref().map(|p| p.keyword.clone()))
+    .bind(batch.premium.as_ref().map(|p| p.price_cents))
+    .bind(batch.premium.as_ref().map(|p| p.share_bp))
     .fetch_one(&mut *tx)
     .await
     .map_err(|err| {
@@ -190,14 +209,25 @@ pub async fn queue_batch(
     })?;
 
     // d. Take the credits. Returns InsufficientCredits (HTTP 402) if not enough.
-    let balance_after = credits::debit(
-        &mut tx,
-        client_id,
-        batch.channel,
-        total_credits,
-        &batch_id.to_string(),
-    )
-    .await?;
+    //    Free batches (premium-rate: the recipient pays) take nothing.
+    let balance_after = if total_credits > 0 {
+        credits::debit(
+            &mut tx,
+            client_id,
+            batch.channel,
+            total_credits,
+            &batch_id.to_string(),
+        )
+        .await?
+    } else {
+        sqlx::query_scalar(&format!(
+            "SELECT {} FROM clients WHERE id = $1",
+            batch.channel.credits_column()
+        ))
+        .bind(client_id)
+        .fetch_one(&mut *tx)
+        .await?
+    };
 
     // e. FAIR QUEUEING. Workers send the messages whose `next_attempt_at`
     //    is earliest. If we stamped all of a 1,000,000-message batch with
@@ -245,7 +275,9 @@ pub async fn queue_batch(
     // Per-recipient WhatsApp values, as JSON text (a list of lists can't be a
     // plain SQL array when the inner lists differ in length).
     let mut wa_params = Vec::with_capacity(batch.messages.len());
+    let mut link_ids = Vec::with_capacity(batch.messages.len());
     for m in batch.messages {
+        link_ids.push(m.premium_link_id);
         wa_params.push(m.wa_params.map(|p| serde_json::Value::from(p).to_string()));
         recipients.push(m.recipient);
         prices.push(m.credits);
@@ -256,13 +288,14 @@ pub async fn queue_batch(
     sqlx::query(
         "INSERT INTO messages
             (batch_id, client_id, channel, recipient, credits, next_attempt_at,
-             body_override, subject_override, body_html_override, wa_params)
+             body_override, subject_override, body_html_override, wa_params, premium_link_id)
          SELECT $1, $2, $3, r.recipient, r.credits, $4 + make_interval(secs => (r.n - 1) / $5),
                 r.body, r.subject, r.html,
                 CASE WHEN r.wa IS NULL THEN NULL
-                     ELSE ARRAY(SELECT jsonb_array_elements_text(r.wa::jsonb)) END
-         FROM UNNEST($6::text[], $7::bigint[], $8::text[], $9::text[], $10::text[], $11::text[])
-              WITH ORDINALITY AS r(recipient, credits, body, subject, html, wa, n)",
+                     ELSE ARRAY(SELECT jsonb_array_elements_text(r.wa::jsonb)) END,
+                r.link
+         FROM UNNEST($6::text[], $7::bigint[], $8::text[], $9::text[], $10::text[], $11::text[], $12::text[])
+              WITH ORDINALITY AS r(recipient, credits, body, subject, html, wa, link, n)",
     )
     .bind(batch_id)
     .bind(client_id)
@@ -275,6 +308,7 @@ pub async fn queue_batch(
     .bind(&subjects)
     .bind(&htmls)
     .bind(&wa_params)
+    .bind(&link_ids)
     .execute(&mut *tx)
     .await?;
 
@@ -592,6 +626,7 @@ pub async fn resolve(
             subject: subject.filter(|s| Some(s) != shared_subject.as_ref()),
             body_html: html.filter(|h| Some(h) != shared_html.as_ref()),
             wa_params: None,
+            premium_link_id: None,
         });
     }
 
@@ -618,6 +653,7 @@ pub async fn resolve(
         body_html: shared_html,
         messages,
         hold: None,
+        premium: None,
     })
 }
 

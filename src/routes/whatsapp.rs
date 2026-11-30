@@ -353,6 +353,7 @@ pub async fn send(
         body_html: None,
         messages,
         hold: None,
+        premium: None,
     };
     batch.hold = super::approvals::hold_for(&state, &client, batch.messages.len()).await?;
     let key = super::idempotency_key(&headers)?;

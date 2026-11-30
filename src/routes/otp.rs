@@ -148,6 +148,7 @@ pub async fn send_otp(
         body_html: None,
         messages: vec![NewMessage::plain(to.clone(), credits)],
         hold: None,
+        premium: None,
     };
     let queued = sending::queue_batch(&state, client.client_id, None, batch).await?;
     let batch_id = queued["batch_id"]

@@ -122,6 +122,18 @@ pub struct Route<P> {
     breaker: Arc<Breaker>,
 }
 
+// By hand: `derive` would demand `P: Clone`, but only the Arcs are copied.
+impl<P> Clone for Route<P> {
+    fn clone(&self) -> Self {
+        Route {
+            account_id: self.account_id,
+            name: self.name.clone(),
+            provider: self.provider.clone(),
+            breaker: self.breaker.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Snapshot {
     loaded_at: Option<Instant>,
@@ -338,6 +350,39 @@ impl ProviderRouter {
         }
         try_in_order(&snapshot.sms, |provider| async move {
             provider.send(to, text, sender).await
+        })
+        .await
+    }
+
+    /// Premium-rate SMS: only accounts that can send it are tried (others
+    /// are skipped, not counted as failures).
+    pub async fn send_sms_premium(
+        &self,
+        db: &PgPool,
+        secrets: &SecretBox,
+        to: &str,
+        text: &str,
+        shortcode: &str,
+        premium: crate::providers::Premium<'_>,
+    ) -> Delivery {
+        let snapshot = self.fresh(db, secrets).await;
+        let capable: Vec<Route<SmsProvider>> = snapshot
+            .sms
+            .iter()
+            .filter(|route| route.provider.supports_premium())
+            .cloned()
+            .collect();
+        if capable.is_empty() {
+            return Delivery {
+                result: self
+                    .fallback_sms
+                    .send_premium(to, text, shortcode, premium)
+                    .await,
+                account_id: None,
+            };
+        }
+        try_in_order(&capable, |provider| async move {
+            provider.send_premium(to, text, shortcode, premium).await
         })
         .await
     }

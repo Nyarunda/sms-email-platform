@@ -87,6 +87,9 @@ struct Job {
     wa_template: Option<String>,
     wa_language: Option<String>,
     wa_params: Option<Vec<String>>,
+    /// Premium-rate SMS: the service keyword, and the linkId being answered.
+    premium_keyword: Option<String>,
+    premium_link_id: Option<String>,
 }
 
 /// What happened when we tried to send one message.
@@ -272,7 +275,8 @@ const CLAIM_RESEND: &str = "WITH picked AS (
                COALESCE(m.body_override, b.body) AS body,
                COALESCE(m.body_html_override, b.body_html) AS body_html, b.from_address,
                t.meta_name AS wa_template, t.language AS wa_language,
-               COALESCE(m.wa_params, b.wa_params) AS wa_params";
+               COALESCE(m.wa_params, b.wa_params) AS wa_params,
+               b.premium_keyword, m.premium_link_id";
 
 const CLAIM_QUEUED_ONLY: &str = "WITH picked AS (
          SELECT id FROM messages
@@ -296,7 +300,8 @@ const CLAIM_QUEUED_ONLY: &str = "WITH picked AS (
                COALESCE(m.body_override, b.body) AS body,
                COALESCE(m.body_html_override, b.body_html) AS body_html, b.from_address,
                t.meta_name AS wa_template, t.language AS wa_language,
-               COALESCE(m.wa_params, b.wa_params) AS wa_params";
+               COALESCE(m.wa_params, b.wa_params) AS wa_params,
+               b.premium_keyword, m.premium_link_id";
 
 /// Takes the next group of due messages and marks them 'sending'.
 async fn claim_jobs(
@@ -330,18 +335,37 @@ async fn send_one(state: &AppState, channel: Channel, job: &Job) -> Outcome {
     // The router picks the provider account and falls over to the next one
     // when a send certainly didn't go out (routing.rs).
     let delivery = match channel {
-        Channel::Sms => {
-            state
-                .providers
-                .send_sms(
-                    &state.db,
-                    &state.secrets,
-                    &job.recipient,
-                    &job.body,
-                    job.sender_id.as_deref(),
-                )
-                .await
-        }
+        Channel::Sms => match job.premium_keyword.as_deref() {
+            // Premium-rate: from the service's shortcode (the batch's sender).
+            Some(keyword) => {
+                state
+                    .providers
+                    .send_sms_premium(
+                        &state.db,
+                        &state.secrets,
+                        &job.recipient,
+                        &job.body,
+                        job.sender_id.as_deref().unwrap_or(""),
+                        crate::providers::Premium {
+                            keyword,
+                            link_id: job.premium_link_id.as_deref(),
+                        },
+                    )
+                    .await
+            }
+            None => {
+                state
+                    .providers
+                    .send_sms(
+                        &state.db,
+                        &state.secrets,
+                        &job.recipient,
+                        &job.body,
+                        job.sender_id.as_deref(),
+                    )
+                    .await
+            }
+        },
         Channel::Email => {
             let subject = job.subject.as_deref().unwrap_or("(no subject)");
             state
