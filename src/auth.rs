@@ -193,6 +193,29 @@ impl ClientPrincipal {
     }
 }
 
+/// Who owns an API key, for non-HTTP doors (SMTP). Only API keys, never a
+/// person's session token. Uses the same cache and lookup as the HTTP API.
+pub(crate) async fn api_key_principal(
+    state: &AppState,
+    key: &str,
+) -> Result<Option<ClientPrincipal>, AppError> {
+    if !key.starts_with("sk_") {
+        return Ok(None);
+    }
+    let token_hash = hash_token(key);
+    if let Some(cached) = state.security.client_cache.get(&token_hash) {
+        return Ok(Some(cached));
+    }
+    let found = lookup_client_principal(&state.db, key, &token_hash).await?;
+    if let Some(principal) = &found {
+        state
+            .security
+            .client_cache
+            .insert(token_hash, principal.clone());
+    }
+    Ok(found)
+}
+
 /// One API-key row: key id, scopes, company id, name, sender id, active.
 type ApiKeyRow = (Uuid, Vec<String>, Uuid, String, Option<String>, bool);
 
