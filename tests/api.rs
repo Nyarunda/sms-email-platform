@@ -5273,3 +5273,377 @@ async fn webhook_urls_must_be_public_in_normal_mode(pool: PgPool) {
         .await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
 }
+
+// ===========================================================================
+// 23. Provider accounts set up by staff, routing and failover
+// ===========================================================================
+
+/// Owner adds a provider account; returns its id.
+async fn add_provider(app: &TestApp, body: Value) -> String {
+    let r = app.as_owner("POST", "/admin/providers", Some(body)).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    r.body["id"].as_str().unwrap().to_string()
+}
+
+#[sqlx::test]
+async fn only_owners_change_providers_and_credentials_never_show(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let secret = "atsk_super_secret_value_123";
+    let body = json!({
+        "name": "Africa's Talking (main)", "channel": "sms", "kind": "africastalking",
+        "settings": { "username": "stemic", "sender": "STEMIC" },
+        "secret": { "api_key": secret }, "priority": 10
+    });
+    let r = app
+        .as_owner("POST", "/admin/providers", Some(body.clone()))
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.body["secret_fields"], json!(["api_key"]));
+    assert_eq!(r.body["health"]["state"], "active");
+    assert_eq!(r.body["sending_order"], 1);
+    assert!(!r.body.to_string().contains(secret));
+    let id = r.body["id"].as_str().unwrap().to_string();
+
+    // Encrypted at rest, bound to this account.
+    let stored: String =
+        sqlx::query_scalar("SELECT secret_encrypted FROM provider_accounts WHERE id = $1::uuid")
+            .bind(&id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert!(stored.starts_with("v1:") && !stored.contains(secret));
+
+    // Not in the list, not in the audit log.
+    let list = app.as_owner("GET", "/admin/providers", None).await;
+    assert_eq!(list.status, StatusCode::OK);
+    assert_eq!(list.body["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(list.body["fallback"]["sms"]["in_use"], false);
+    assert_eq!(list.body["fallback"]["email"]["in_use"], true);
+    assert!(!list.body.to_string().contains(secret));
+    let audit = app.as_owner("GET", "/admin/audit-log", None).await;
+    assert!(audit.body.to_string().contains("provider.create"));
+    assert!(!audit.body.to_string().contains(secret));
+
+    // Same name twice.
+    assert_eq!(
+        app.as_owner("POST", "/admin/providers", Some(body))
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+
+    // Sub-admins can look but not change; account managers can't look.
+    let (_, sub_admin) = app.create_staff("sub_admin").await;
+    assert_eq!(
+        app.admin("GET", "/admin/providers", Some(&sub_admin), None)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let change = json!({ "priority": 1 });
+    assert_eq!(
+        app.admin(
+            "PATCH",
+            &format!("/admin/providers/{id}"),
+            Some(&sub_admin),
+            Some(change)
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+    let (_, manager) = app.create_staff("account_manager").await;
+    assert_eq!(
+        app.admin("GET", "/admin/providers", Some(&manager), None)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    // Companies never reach provider setup at all.
+    let company = app.create_company("Acme").await;
+    assert_eq!(
+        app.public("GET", "/admin/providers", Some(&company.owner), None)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test]
+async fn provider_setup_is_checked_before_it_is_saved(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let cases = [
+        (
+            json!({ "name": "a", "channel": "sms", "kind": "africastalking", "secret": { "api_key": "k" } }),
+            "username",
+        ),
+        (
+            json!({ "name": "a", "channel": "sms", "kind": "africastalking", "settings": { "username": "u" } }),
+            "api_key",
+        ),
+        (
+            json!({ "name": "a", "channel": "sms", "kind": "http", "settings": { "url": "http://sms.example.com" },
+                 "secret": { "api_key": "k" } }),
+            "https",
+        ),
+        (
+            json!({ "name": "a", "channel": "sms", "kind": "console", "settings": { "api_key": "oops" } }),
+            "credential",
+        ),
+        (
+            json!({ "name": "a", "channel": "sms", "kind": "ses" }),
+            "can't be used for sms",
+        ),
+        (
+            json!({ "name": "a", "channel": "fax", "kind": "console" }),
+            "channel",
+        ),
+        (
+            json!({ "name": "a", "channel": "sms", "kind": "console", "priority": 20000 }),
+            "priority",
+        ),
+        (
+            json!({ "name": "", "channel": "sms", "kind": "console" }),
+            "name",
+        ),
+        (
+            json!({ "name": "a", "channel": "email", "kind": "ses", "settings": { "region": "eu-west-1", "from": "x@y.com" },
+                 "secret": { "access_key_id": "only-half" } }),
+            "both",
+        ),
+    ];
+    for (body, expected) in cases {
+        let r = app
+            .as_owner("POST", "/admin/providers", Some(body.clone()))
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            r.body.to_string().contains(expected),
+            "{body} should mention {expected}: {:?}",
+            r.body
+        );
+    }
+    assert_eq!(app.count("SELECT COUNT(*) FROM provider_accounts").await, 0);
+}
+
+#[sqlx::test]
+async fn failed_sends_fall_over_to_the_backup_provider(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let broken = add_provider(
+        &app,
+        json!({ "name": "Broken gateway", "channel": "sms",
+        "kind": "fail-temporary", "priority": 10 }),
+    )
+    .await;
+    let backup = add_provider(
+        &app,
+        json!({ "name": "Backup gateway", "channel": "sms",
+        "kind": "console", "priority": 20 }),
+    )
+    .await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 10).await;
+    app.send_sms(&company.key, &["+254712345678"], "hi").await;
+
+    assert_eq!(worker::run_once(&app.state, Channel::Sms).await.unwrap(), 1);
+    let (status, account): (String, Option<Uuid>) =
+        sqlx::query_as("SELECT status, provider_account_id FROM messages")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(
+        status, "sent",
+        "the backup delivered it on the first attempt"
+    );
+    assert_eq!(account.unwrap().to_string(), backup);
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 9);
+
+    let list = app.as_owner("GET", "/admin/providers", None).await;
+    let accounts = list.body["accounts"].as_array().unwrap();
+    let find = |id: &str| accounts.iter().find(|a| a["id"] == id).unwrap().clone();
+    assert_eq!(find(&broken)["health"]["consecutive_failures"], 1);
+    assert_eq!(find(&broken)["sending_order"], 1);
+    assert_eq!(find(&backup)["sending_order"], 2);
+}
+
+#[sqlx::test]
+async fn switching_accounts_off_takes_effect_at_once(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let rejecting = add_provider(
+        &app,
+        json!({ "name": "Rejects everything", "channel": "sms",
+        "kind": "fail-permanent" }),
+    )
+    .await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 10).await;
+
+    app.send_sms(&company.key, &["+254712345678"], "one").await;
+    worker::run_once(&app.state, Channel::Sms).await.unwrap();
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM messages WHERE status = 'failed'")
+            .await,
+        1
+    );
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 10, "refunded");
+
+    // Off: with no account left, the environment fallback (console here) sends.
+    let r = app
+        .as_owner(
+            "PATCH",
+            &format!("/admin/providers/{rejecting}"),
+            Some(json!({ "is_enabled": false })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["health"]["state"], "disabled");
+    assert_eq!(r.body["sending_order"], Value::Null);
+
+    app.send_sms(&company.key, &["+254712345679"], "two").await;
+    worker::run_once(&app.state, Channel::Sms).await.unwrap();
+    let account: Option<Uuid> =
+        sqlx::query_scalar("SELECT provider_account_id FROM messages WHERE status = 'sent'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(account, None, "sent by the environment fallback");
+    let list = app.as_owner("GET", "/admin/providers", None).await;
+    assert_eq!(list.body["fallback"]["sms"]["in_use"], true);
+}
+
+#[sqlx::test]
+async fn credentials_can_be_replaced_but_not_read(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let id = add_provider(&app, json!({ "name": "Gateway", "channel": "sms", "kind": "http",
+        "settings": { "url": "https://sms.example.com/send" }, "secret": { "api_key": "first-key" } })).await;
+    let before: String =
+        sqlx::query_scalar("SELECT secret_encrypted FROM provider_accounts WHERE id = $1::uuid")
+            .bind(&id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    let url = format!("/admin/providers/{id}");
+
+    // Changing only the priority keeps the saved credentials.
+    let r = app
+        .as_owner("PATCH", &url, Some(json!({ "priority": 5 })))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["priority"], 5);
+    assert_eq!(r.body["secret_fields"], json!(["api_key"]));
+
+    // Removing the key is refused: this kind needs one.
+    let r = app
+        .as_owner("PATCH", &url, Some(json!({ "secret": {} })))
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    let r = app
+        .as_owner(
+            "PATCH",
+            &url,
+            Some(json!({ "secret": { "api_key": "second-key" } })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let after: String =
+        sqlx::query_scalar("SELECT secret_encrypted FROM provider_accounts WHERE id = $1::uuid")
+            .bind(&id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_ne!(before, after);
+    let audit = app.as_owner("GET", "/admin/audit-log", None).await;
+    let text = audit.body.to_string();
+    assert!(text.contains("credentials_replaced"));
+    assert!(!text.contains("first-key") && !text.contains("second-key"));
+}
+
+#[sqlx::test]
+async fn staff_can_send_a_test_message_through_one_account(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let works = add_provider(
+        &app,
+        json!({ "name": "Console", "channel": "sms", "kind": "console" }),
+    )
+    .await;
+    let fails = add_provider(
+        &app,
+        json!({ "name": "Rejects", "channel": "sms",
+        "kind": "fail-permanent", "is_enabled": false }),
+    )
+    .await;
+
+    let r = app
+        .as_owner(
+            "POST",
+            &format!("/admin/providers/{works}/test"),
+            Some(json!({ "to": "+254712345678" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["sent"], true);
+    // Switched-off accounts can still be tested before going live.
+    let r = app
+        .as_owner(
+            "POST",
+            &format!("/admin/providers/{fails}/test"),
+            Some(json!({ "to": "+254712345678" })),
+        )
+        .await;
+    assert_eq!(r.body["sent"], false);
+    assert_eq!(r.body["failure"], "Permanent");
+    let r = app
+        .as_owner(
+            "POST",
+            &format!("/admin/providers/{works}/test"),
+            Some(json!({ "to": "not a number" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM messages").await,
+        0,
+        "tests aren't customer messages"
+    );
+    let audit = app.as_owner("GET", "/admin/audit-log", None).await;
+    assert!(audit.body.to_string().contains("provider.test"));
+}
+
+#[sqlx::test]
+async fn production_refuses_test_provider_kinds(pool: PgPool) {
+    let mut config = Config::test_defaults();
+    config.app_env = "production".into();
+    let app = TestApp::with(pool, config, SmsProvider::Console, EmailProvider::Console).await;
+    let r = app
+        .as_owner(
+            "POST",
+            "/admin/providers",
+            Some(json!({ "name": "Console", "channel": "sms", "kind": "console" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.body.to_string().contains("production"));
+}
+
+#[sqlx::test]
+async fn database_mode_waits_for_an_account_instead_of_faking_sends(pool: PgPool) {
+    let app = TestApp::with(
+        pool,
+        Config::test_defaults(),
+        SmsProvider::NotConfigured,
+        EmailProvider::Console,
+    )
+    .await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 10).await;
+    app.send_sms(&company.key, &["+254712345678"], "hi").await;
+    worker::run_once(&app.state, Channel::Sms).await.unwrap();
+    let (status, error): (String, Option<String>) =
+        sqlx::query_as("SELECT status, last_error FROM messages")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(status, "queued", "kept for a retry, not failed or faked");
+    assert!(error.unwrap().contains("no SMS provider is set up"));
+}

@@ -65,6 +65,11 @@ pub enum StaffPermission {
     ViewAuditLog,
     /// Platform dashboard: revenue, queue health, top companies.
     ViewPlatformStats,
+    /// See provider accounts and their health (never their credentials).
+    ViewProviders,
+    /// Add, change, test and switch off provider accounts. Owners only:
+    /// these hold the keys that send every customer's messages.
+    ManageProviders,
 }
 
 impl StaffRole {
@@ -84,6 +89,8 @@ impl StaffRole {
             P::ManageClientUsers => matches!(self, Owner | SubAdmin | AccountManager),
             P::ViewAuditLog => matches!(self, Owner | SubAdmin),
             P::ViewPlatformStats => matches!(self, Owner | SubAdmin),
+            P::ViewProviders => matches!(self, Owner | SubAdmin),
+            P::ManageProviders => matches!(self, Owner),
         }
     }
 
@@ -363,7 +370,7 @@ pub mod staff_perm {
     permission_markers!(StaffPermission, StaffPermissionMarker:
         ManageStaff, AssignAccountManagers, CreateClients, ViewClients,
         UpdateClients, RecordTopUps, ManageClientUsers, ViewAuditLog,
-        ViewPlatformStats,
+        ViewPlatformStats, ViewProviders, ManageProviders,
     );
 }
 
@@ -380,6 +387,10 @@ mod tests {
         assert!(!StaffRole::AccountManager.allows(P::CreateClients));
         assert!(StaffRole::AccountManager.allows(P::ViewClients));
         assert!(!StaffRole::AccountManager.allows(P::ViewAuditLog));
+        assert!(StaffRole::Owner.allows(P::ManageProviders));
+        assert!(!StaffRole::SubAdmin.allows(P::ManageProviders));
+        assert!(StaffRole::SubAdmin.allows(P::ViewProviders));
+        assert!(!StaffRole::AccountManager.allows(P::ViewProviders));
     }
 
     #[test]

@@ -220,7 +220,13 @@ impl Config {
         match self.app_env.as_str() {
             "development" => {}
             "production" => {
-                let unsafe_providers = ["console", "fail-temporary", "fail-permanent"];
+                let unsafe_providers = [
+                    "console",
+                    "fail-temporary",
+                    "fail-permanent",
+                    "fail-throttled",
+                    "fail-uncertain",
+                ];
                 if unsafe_providers.contains(&self.sms_provider.as_str()) {
                     return Err(format!(
                         "APP_ENV=production can't use SMS_PROVIDER={}",
@@ -259,6 +265,34 @@ impl Config {
             return Err(
                 "set both BOOTSTRAP_OWNER_EMAIL and BOOTSTRAP_OWNER_PASSWORD, or neither".into(),
             );
+        }
+        // A typo here used to fall back to "console" silently.
+        let test_kinds = [
+            "console",
+            "fail-temporary",
+            "fail-permanent",
+            "fail-throttled",
+            "fail-uncertain",
+        ];
+        for (name, value, real) in [
+            (
+                "SMS_PROVIDER",
+                &self.sms_provider,
+                ["database", "africastalking", "http"],
+            ),
+            (
+                "EMAIL_PROVIDER",
+                &self.email_provider,
+                ["database", "ses", "http"],
+            ),
+        ] {
+            if !real.contains(&value.as_str()) && !test_kinds.contains(&value.as_str()) {
+                return Err(format!(
+                    "{name} must be one of {}, {} (got '{value}')",
+                    real.join(", "),
+                    test_kinds.join(", ")
+                ));
+            }
         }
         for (name, url) in [("SMS", &self.sms_api_url), ("EMAIL", &self.email_api_url)] {
             let provider = if name == "SMS" {
@@ -462,6 +496,18 @@ mod tests {
 
         config.webhook_allow_private_urls = false;
         assert!(config.validate().is_ok());
+
+        // "database": rely only on provider accounts set up in the admin API.
+        config.sms_provider = "database".into();
+        config.email_provider = "database".into();
+        assert!(config.validate().is_ok());
+        // A typo is refused instead of quietly becoming "console".
+        config.sms_provider = "africastalkng".into();
+        assert!(config
+            .validate()
+            .unwrap_err()
+            .contains("SMS_PROVIDER must be one of"));
+        config.sms_provider = "database".into();
 
         config.delivery_webhook_secret = "too-short".into();
         assert!(config

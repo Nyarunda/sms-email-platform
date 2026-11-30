@@ -87,6 +87,8 @@ struct Job {
 enum Outcome {
     Sent {
         provider_id: String,
+        /// The provider account that sent it (None = the environment fallback).
+        account_id: Option<Uuid>,
     },
     /// Try again later. `counts_as_attempt` is false when the provider only
     /// said "slow down": that's not the message's fault.
@@ -96,13 +98,9 @@ enum Outcome {
         counts_as_attempt: bool,
     },
     /// Will never work: mark failed and refund.
-    Failed {
-        error: String,
-    },
+    Failed { error: String },
     /// We can't tell whether it was delivered: mark 'unknown', no resend, no refund.
-    Unknown {
-        error: String,
-    },
+    Unknown { error: String },
 }
 
 /// Runs until the stop switch is flipped.
@@ -315,24 +313,44 @@ async fn send_one(state: &AppState, channel: Channel, job: &Job) -> Outcome {
     // Wait for our slot under the provider's rate limit.
     pacer.wait_turn().await;
 
-    let result = match channel {
+    // The router picks the provider account and falls over to the next one
+    // when a send certainly didn't go out (routing.rs).
+    let delivery = match channel {
         Channel::Sms => {
             state
-                .sms
-                .send(&job.recipient, &job.body, job.sender_id.as_deref())
+                .providers
+                .send_sms(
+                    &state.db,
+                    &state.secrets,
+                    &job.recipient,
+                    &job.body,
+                    job.sender_id.as_deref(),
+                )
                 .await
         }
         Channel::Email => {
             let subject = job.subject.as_deref().unwrap_or("(no subject)");
             state
-                .email
-                .send(&job.recipient, subject, &job.body, job.body_html.as_deref())
+                .providers
+                .send_email(
+                    &state.db,
+                    &state.secrets,
+                    &job.recipient,
+                    subject,
+                    &job.body,
+                    job.body_html.as_deref(),
+                )
                 .await
         }
     };
 
-    let err = match result {
-        Ok(provider_id) => return Outcome::Sent { provider_id },
+    let err = match delivery.result {
+        Ok(provider_id) => {
+            return Outcome::Sent {
+                provider_id,
+                account_id: delivery.account_id,
+            }
+        }
         Err(err) => err,
     };
     let attempts_left = job.attempts < MAX_ATTEMPTS;
@@ -401,6 +419,7 @@ async fn save_results(
     // UNNEST turns parallel arrays into rows: ([1,2], ['a','b']) -> (1,'a'), (2,'b').
     let mut sent_ids = Vec::new();
     let mut sent_provider_ids = Vec::new();
+    let mut sent_account_ids: Vec<Option<Uuid>> = Vec::new();
     let mut retry_ids = Vec::new();
     let mut retry_delays = Vec::new();
     let mut retry_errors = Vec::new();
@@ -412,9 +431,13 @@ async fn save_results(
 
     for (job, outcome) in results {
         match outcome {
-            Outcome::Sent { provider_id } => {
+            Outcome::Sent {
+                provider_id,
+                account_id,
+            } => {
                 sent_ids.push(job.id);
                 sent_provider_ids.push(provider_id);
+                sent_account_ids.push(account_id);
             }
             Outcome::Retry {
                 delay_seconds,
@@ -464,14 +487,16 @@ async fn save_results(
         let mut tx = state.db.begin().await?;
         let updated: Vec<i64> = sqlx::query_scalar(
             "UPDATE messages m
-             SET status = 'sent', sent_at = now(), provider_message_id = u.provider_id, last_error = NULL
-             FROM UNNEST($1::bigint[], $2::text[]) AS u(id, provider_id)
+             SET status = 'sent', sent_at = now(), provider_message_id = u.provider_id,
+                 provider_account_id = u.account_id, last_error = NULL
+             FROM UNNEST($1::bigint[], $2::text[], $4::uuid[]) AS u(id, provider_id, account_id)
              WHERE m.id = u.id AND m.status = 'sending' AND m.lease_token = $3
              RETURNING m.id",
         )
         .bind(&sent_ids)
         .bind(&sent_provider_ids)
         .bind(lease)
+        .bind(&sent_account_ids)
         .fetch_all(&mut *tx)
         .await?;
         webhooks::enqueue_message_events(&mut *tx, &updated, "message.sent").await?;

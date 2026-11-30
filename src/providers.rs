@@ -4,7 +4,12 @@
 //!   * SMS:   Africa's Talking (built in), or any HTTP SMS API ("http")
 //!   * Email: Amazon SES (built in), or any HTTP email API ("http")
 //!
-//! Each provider is an `enum`. Choose one with SMS_PROVIDER / EMAIL_PROVIDER:
+//! Providers come from two places:
+//!   1. PROVIDER ACCOUNTS that staff set up in the admin API (routing.rs builds
+//!      them with `from_account`). This is the normal way in production.
+//!   2. SMS_PROVIDER / EMAIL_PROVIDER environment variables: the fallback used
+//!      when no account is set up for a channel. Values:
+//!   * `database`       — no fallback: only accounts set up in the admin are used.
 //!   * `console`        — prints instead of sending. Free and safe for learning.
 //!   * `africastalking` — real SMS through Africa's Talking.
 //!   * `ses`            — real email through Amazon SES.
@@ -59,7 +64,7 @@ impl SendError {
             message: message.into(),
         }
     }
-    fn temporary(message: impl Into<String>) -> Self {
+    pub(crate) fn temporary(message: impl Into<String>) -> Self {
         Self::new(FailureKind::Temporary, message)
     }
     fn permanent(message: impl Into<String>) -> Self {
@@ -111,6 +116,9 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<f64> {
 // ===========================================================================
 
 pub enum SmsProvider {
+    /// SMS_PROVIDER=database and no account is set up: every send waits
+    /// (temporary failure) until staff add one.
+    NotConfigured,
     Console,
     /// Always fails with this kind: for tests and staging drills.
     Failing {
@@ -161,6 +169,7 @@ impl SmsProvider {
             "fail-uncertain" => SmsProvider::Failing {
                 kind: FailureKind::Uncertain,
             },
+            "database" => SmsProvider::NotConfigured,
             _ => SmsProvider::Console,
         }
     }
@@ -173,6 +182,9 @@ impl SmsProvider {
         sender: Option<&str>,
     ) -> Result<String, SendError> {
         match self {
+            SmsProvider::NotConfigured => Err(SendError::temporary(
+                "no SMS provider is set up: add one in the admin API (POST /admin/providers)",
+            )),
             SmsProvider::Console => {
                 // Development only (refused when APP_ENV=production). Even so,
                 // the number is masked and the text isn't printed.
@@ -322,6 +334,8 @@ pub fn interpret_africastalking_reply(reply: &Value) -> Result<String, SendError
 // ===========================================================================
 
 pub enum EmailProvider {
+    /// EMAIL_PROVIDER=database and no account is set up.
+    NotConfigured,
     Console,
     /// Always fails with this kind: for tests and staging drills.
     Failing {
@@ -374,6 +388,7 @@ impl EmailProvider {
             "fail-uncertain" => EmailProvider::Failing {
                 kind: FailureKind::Uncertain,
             },
+            "database" => EmailProvider::NotConfigured,
             _ => EmailProvider::Console,
         }
     }
@@ -389,6 +404,9 @@ impl EmailProvider {
         body_html: Option<&str>,
     ) -> Result<String, SendError> {
         match self {
+            EmailProvider::NotConfigured => Err(SendError::temporary(
+                "no email provider is set up: add one in the admin API (POST /admin/providers)",
+            )),
             EmailProvider::Console => {
                 // Development only. The address is masked; the body isn't printed.
                 tracing::info!(
@@ -517,10 +535,149 @@ where
 }
 
 // ===========================================================================
+// Building providers from accounts set up in the admin API
+// ===========================================================================
+
+/// Africa's Talking's live endpoint (the sandbox one is
+/// https://api.sandbox.africastalking.com/version1/messaging).
+pub const AFRICASTALKING_LIVE_URL: &str = "https://api.africastalking.com/version1/messaging";
+
+/// Reads a text setting; `None` if missing or blank.
+fn setting<'a>(settings: &'a Value, key: &str) -> Option<&'a str> {
+    settings
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+}
+
+fn required<'a>(settings: &'a Value, key: &str, what: &str) -> Result<&'a str, String> {
+    setting(settings, key).ok_or_else(|| format!("{what} needs \"{key}\""))
+}
+
+/// Provider URLs must use HTTPS: credentials and message text travel in them.
+pub fn check_https(url: &str) -> Result<(), String> {
+    if url.starts_with("https://") && url.len() > "https://".len() {
+        Ok(())
+    } else {
+        Err(format!(
+            "provider URLs must start with https:// (got {url})"
+        ))
+    }
+}
+
+impl SmsProvider {
+    /// Builds an SMS provider from a provider account's settings and its
+    /// (decrypted) secret. Errors describe what's missing, for staff.
+    pub fn from_account(kind: &str, settings: &Value, secret: &Value) -> Result<Self, String> {
+        Ok(match kind {
+            "africastalking" => {
+                let url = setting(settings, "url").unwrap_or(AFRICASTALKING_LIVE_URL);
+                check_https(url)?;
+                SmsProvider::AfricasTalking {
+                    client: http_client(),
+                    url: url.to_string(),
+                    username: required(settings, "username", "Africa's Talking")?.to_string(),
+                    api_key: required(secret, "api_key", "Africa's Talking")?.to_string(),
+                    default_sender: setting(settings, "sender").unwrap_or("").to_string(),
+                }
+            }
+            "http" => {
+                let url = required(settings, "url", "an HTTP SMS provider")?;
+                check_https(url)?;
+                SmsProvider::Http {
+                    client: http_client(),
+                    url: url.to_string(),
+                    api_key: required(secret, "api_key", "an HTTP SMS provider")?.to_string(),
+                    default_sender: setting(settings, "sender").unwrap_or("").to_string(),
+                }
+            }
+            "console" => SmsProvider::Console,
+            "fail-temporary" => SmsProvider::Failing {
+                kind: FailureKind::Temporary,
+            },
+            "fail-permanent" => SmsProvider::Failing {
+                kind: FailureKind::Permanent,
+            },
+            other => return Err(format!("\"{other}\" can't send SMS")),
+        })
+    }
+}
+
+impl EmailProvider {
+    /// Builds an email provider from a provider account. `async` because an
+    /// SES account without its own keys loads credentials from the server
+    /// (environment variables or its IAM role).
+    pub async fn from_account(
+        kind: &str,
+        settings: &Value,
+        secret: &Value,
+    ) -> Result<Self, String> {
+        Ok(match kind {
+            "ses" => {
+                use aws_sdk_sesv2::config::{BehaviorVersion, Credentials, Region};
+                let region = required(settings, "region", "Amazon SES")?.to_string();
+                let from = required(settings, "from", "Amazon SES")?.to_string();
+                let client = match (
+                    setting(secret, "access_key_id"),
+                    setting(secret, "secret_access_key"),
+                ) {
+                    (Some(key_id), Some(key_secret)) => {
+                        let credentials =
+                            Credentials::new(key_id, key_secret, None, None, "stemic-provider-account");
+                        let config = aws_sdk_sesv2::Config::builder()
+                            .behavior_version(BehaviorVersion::latest())
+                            .region(Region::new(region))
+                            .credentials_provider(credentials)
+                            .build();
+                        aws_sdk_sesv2::Client::from_conf(config)
+                    }
+                    (None, None) => {
+                        let aws = aws_config::defaults(aws_config::BehaviorVersion::latest())
+                            .region(Region::new(region))
+                            .load()
+                            .await;
+                        aws_sdk_sesv2::Client::new(&aws)
+                    }
+                    _ => {
+                        return Err(
+                            "Amazon SES needs both access_key_id and secret_access_key, or neither (to use the server's IAM role)".into(),
+                        )
+                    }
+                };
+                EmailProvider::Ses {
+                    client,
+                    from,
+                    configuration_set: setting(settings, "configuration_set").map(String::from),
+                }
+            }
+            "http" => {
+                let url = required(settings, "url", "an HTTP email provider")?;
+                check_https(url)?;
+                EmailProvider::Http {
+                    client: http_client(),
+                    url: url.to_string(),
+                    api_key: required(secret, "api_key", "an HTTP email provider")?.to_string(),
+                    from: required(settings, "from", "an HTTP email provider")?.to_string(),
+                }
+            }
+            "console" => EmailProvider::Console,
+            "fail-temporary" => EmailProvider::Failing {
+                kind: FailureKind::Temporary,
+            },
+            "fail-permanent" => EmailProvider::Failing {
+                kind: FailureKind::Permanent,
+            },
+            other => return Err(format!("\"{other}\" can't send email")),
+        })
+    }
+}
+
+// ===========================================================================
 // Shared helpers
 // ===========================================================================
 
-fn simulated_failure(kind: FailureKind) -> SendError {
+pub(crate) fn simulated_failure(kind: FailureKind) -> SendError {
     SendError::new(kind, format!("simulated {kind:?} failure"))
 }
 
@@ -623,6 +780,31 @@ mod tests {
         let err = interpret_africastalking_reply(&nobody).unwrap_err();
         assert!(!err.retryable());
         assert!(err.message.contains("InvalidSenderId"));
+    }
+
+    #[test]
+    fn accounts_need_their_settings_and_https() {
+        let none = json!({});
+        let key = json!({"api_key": "k"});
+        let ok = SmsProvider::from_account("africastalking", &json!({"username": "stemic"}), &key);
+        assert!(matches!(ok, Ok(SmsProvider::AfricasTalking { .. })));
+        let err = SmsProvider::from_account("africastalking", &none, &key)
+            .err()
+            .unwrap();
+        assert!(err.contains("username"));
+        assert!(
+            SmsProvider::from_account("africastalking", &json!({"username": "u"}), &none).is_err()
+        );
+        let plain = json!({"username": "u", "url": "http://api.example.com"});
+        assert!(SmsProvider::from_account("africastalking", &plain, &key)
+            .err()
+            .unwrap()
+            .contains("https"));
+        assert!(
+            SmsProvider::from_account("ses", &none, &none).is_err(),
+            "SES can't send SMS"
+        );
+        assert!(check_https("https://").is_err());
     }
 
     #[test]
