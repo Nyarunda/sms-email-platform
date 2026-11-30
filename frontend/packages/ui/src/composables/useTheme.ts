@@ -3,9 +3,9 @@ import { computed } from 'vue'
 
 const ORDER = ['light', 'dark', 'auto'] as const
 
-/** Light, dark or follow the system (like the template's theme button); remembered in this browser. */
+/** Light (the default, like the template), dark or follow the system; remembered in this browser. */
 export function useTheme() {
-  const mode = useColorMode({ attribute: 'class', modes: { light: '', dark: 'dark' }, storageKey: 'stemic-theme' })
+  const mode = useColorMode({ attribute: 'class', modes: { light: '', dark: 'dark' }, storageKey: 'stemic-theme', initialValue: 'light' })
   /** What the person chose: light, dark or auto (system). */
   const choice = computed(() => mode.store.value)
   const cycle = () => {
