@@ -102,6 +102,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         sms_email_platform::routes::payments::run_reconciler(state.clone(), stop_rx.clone()),
     ));
     background.push(tokio::spawn(webhooks::run(state.clone(), stop_rx.clone())));
+    // SMPP for companies whose software speaks it (off unless configured).
+    if !state.config.smpp_bind_address.is_empty() {
+        let listener = TcpListener::bind(&state.config.smpp_bind_address).await?;
+        background.push(tokio::spawn(sms_email_platform::smpp::serve(
+            listener,
+            state.clone(),
+            stop_rx.clone(),
+        )));
+    }
 
     // ---- 4. Web servers -----------------------------------------------------
     let public_listener = TcpListener::bind(&state.config.bind_address).await?;
