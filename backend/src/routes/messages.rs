@@ -222,6 +222,14 @@ pub async fn batch_status(
     .fetch_all(&state.db)
     .await?;
 
+    // Personalised: at least one person got their own text.
+    let personalised: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM messages WHERE batch_id = $1 AND body_override IS NOT NULL)",
+    )
+    .bind(batch_id)
+    .fetch_one(&state.db)
+    .await?;
+
     let sent = status_count("sent");
     let failed = status_count("failed");
     // "unknown": the worker died mid-send and LEASE_EXPIRY_POLICY=mark_unknown,
@@ -236,10 +244,12 @@ pub async fn batch_status(
         "created_at": created_at,
         // What was sent, so the portal can show it. `from` is the sender ID
         // or email address chosen (null: the platform default). For
-        // personalised sends this is the template before {{fields}} are filled.
+        // personalised sends, `body` is the shared text with blank fields.
         "from": from,
         "subject": subject,
         "body": body,
+        // True when people got different texts: see each one in GET /v1/messages?batch_id=.
+        "personalised": personalised,
         "total": total,
         "credits_charged": charged,
         // not_required | pending | approved | rejected | cancelled
@@ -460,7 +470,17 @@ pub struct MessageView {
     created_at: Timestamp,
     sent_at: Option<Timestamp>,
     delivered_at: Option<Timestamp>,
+    /// The text this person got (personalised sends differ per person).
+    /// Only in the list, not the CSV export; omitted when absent.
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
 }
+
+/// The list also returns each message's text: its own if personalised, else
+/// the batch's (looked up by primary key, at most 200 rows a page).
+const MESSAGE_TEXT: &str =
+    "COALESCE(body_override, (SELECT b.body FROM batches b WHERE b.id = messages.batch_id)) AS text";
 
 const MESSAGE_COLUMNS: &str =
     "id, batch_id, channel, recipient, status, delivery_status, credits, attempts, \
@@ -522,7 +542,7 @@ pub async fn list_messages(
 ) -> Result<Json<Value>, AppError> {
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let rows = sqlx::query_as::<_, MessageView>(&format!(
-        "SELECT {MESSAGE_COLUMNS} FROM messages
+        "SELECT {MESSAGE_COLUMNS}, {MESSAGE_TEXT} FROM messages
          WHERE {MESSAGE_FILTER} AND ($7::bigint IS NULL OR id < $7)
          ORDER BY id DESC LIMIT $8"
     ))

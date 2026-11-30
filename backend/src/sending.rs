@@ -386,7 +386,7 @@ pub fn normalize_recipients(channel: Channel, raw: Vec<String>) -> Result<Vec<St
     if !bad.is_empty() {
         let what = match channel {
             Channel::Sms | Channel::Whatsapp => {
-                "phone number(s). Use international format with country code, like +447700900123."
+                "phone number(s). Use the international format with the country code, like +254712345678 (Kenyan numbers can also be written 0712345678)."
             }
             Channel::Email => "email address(es).",
         };

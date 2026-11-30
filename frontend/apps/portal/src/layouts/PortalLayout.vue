@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { AppShell, DropdownMenuItem, type NavGroup, type NavItem } from '@stemic/ui'
 import {
+  CalendarClock,
   CircleUser,
   CreditCard,
   FileText,
@@ -31,6 +32,7 @@ const all: { label?: string; items: PortalItem[] }[] = [
     items: [
       { title: 'Send', to: '/send', icon: Send, permission: 'sms:send|email:send' },
       { title: 'Messages', to: '/messages', icon: ListChecks, permission: 'batches:read' },
+      { title: 'Scheduled', to: '/scheduled', icon: CalendarClock, permission: 'batches:read' },
     ],
   },
   {

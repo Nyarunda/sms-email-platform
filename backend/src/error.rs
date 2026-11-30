@@ -85,7 +85,21 @@ impl IntoResponse for AppError {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         };
-        let mut response = (status, Json(json!({ "error": self.to_string() }))).into_response();
+        let body = match &self {
+            // The numbers too, so an app can offer to buy exactly what's missing.
+            AppError::InsufficientCredits {
+                channel,
+                needed,
+                available,
+            } => json!({
+                "error": self.to_string(),
+                "channel": channel,
+                "needed": needed,
+                "available": available,
+            }),
+            _ => json!({ "error": self.to_string() }),
+        };
+        let mut response = (status, Json(body)).into_response();
         if status == StatusCode::TOO_MANY_REQUESTS {
             // Tells well-behaved clients how many seconds to wait.
             response.headers_mut().insert(

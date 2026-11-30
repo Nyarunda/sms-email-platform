@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   Alert,
+  ApiError,
   Button,
   Card,
   CardContent,
@@ -20,12 +21,13 @@ import {
   TabsRoot,
   TabsTrigger,
   Textarea,
+  toast,
 } from '@stemic/ui'
 import { CalendarClock, Mail, MessageSquare } from 'lucide-vue-next'
 import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
-import { run, useResource } from '../composables/useResource'
+import { useResource } from '../composables/useResource'
 import { useSession } from '../stores/session'
 import type { Group, SendResult, Template } from '../types'
 
@@ -71,6 +73,20 @@ if (typeof route.query.group === 'string') form.groupIds = [route.query.group]
 const busy = ref(false)
 const error = ref<string | null>(null)
 
+/** A send refused for lack of credits: offer to buy exactly what's missing. */
+interface Shortfall {
+  channel: string
+  needed: number
+  available: number
+}
+const shortfall = ref<Shortfall | null>(null)
+const channelName = (c: string) => (c === 'sms' ? 'SMS' : c === 'email' ? 'email' : c === 'whatsapp' ? 'WhatsApp' : c)
+function buyMissing() {
+  const s = shortfall.value
+  if (!s) return
+  void router.push({ name: 'buy', query: { channel: s.channel, credits: String(Math.max(s.needed - s.available, 1)) } })
+}
+
 const recipients = computed(() =>
   form.to
     .split(/[\n,;]/)
@@ -97,7 +113,11 @@ watch(
     }
   },
 )
-watch(channel, () => (form.templateId = ''))
+watch(channel, () => {
+  form.templateId = ''
+  error.value = null
+  shortfall.value = null
+})
 
 async function submit() {
   error.value = null
@@ -105,7 +125,7 @@ async function submit() {
     error.value = 'Add at least one recipient or group.'
     return
   }
-  if (!form.templateId && !form.message.trim()) {
+  if (!form.message.trim()) {
     error.value = 'Write a message or choose a template.'
     return
   }
@@ -114,8 +134,9 @@ async function submit() {
     to: recipients.value,
     group_ids: form.groupIds,
   }
-  if (form.templateId) body.template_id = form.templateId
-  if (form.message.trim()) body.message = form.message
+  // A chosen template is copied into the boxes above, so what's on screen
+  // (edited or not) is exactly what's sent.
+  body.message = form.message
   if (channel.value === 'email') {
     if (form.subject.trim()) body.subject = form.subject
     if (form.html.trim()) body.html = form.html
@@ -127,15 +148,29 @@ async function submit() {
     if (form.name.trim()) body.name = form.name.trim()
   }
   busy.value = true
-  const result = await run(() =>
-    api.post<SendResult>('/v1/send', body, { 'Idempotency-Key': crypto.randomUUID() }),
-  )
-  busy.value = false
+  shortfall.value = null
+  let result: SendResult | undefined
+  try {
+    result = await api.post<SendResult>('/v1/send', body, { 'Idempotency-Key': crypto.randomUUID() })
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+    const b = err instanceof ApiError ? (err.body as Partial<Shortfall> | null) : null
+    if (err instanceof ApiError && err.status === 402 && b?.channel && typeof b.needed === 'number') {
+      shortfall.value = { channel: b.channel, needed: b.needed, available: b.available ?? 0 }
+      error.value = `Not enough ${channelName(b.channel)} credits: this needs ${formatNumber(b.needed)} and you have ${formatNumber(b.available ?? 0)}.`
+    }
+    return
+  } finally {
+    busy.value = false
+  }
   if (!result) return
   if (result.batch_id) {
+    const n = result.messages ?? audience.value
+    toast.success(`Sending to ${formatNumber(n)} ${n === 1 ? 'person' : 'people'}`)
     await router.push({ name: 'batch', params: { id: result.batch_id } })
   } else {
-    await router.push({ name: 'messages' })
+    toast.success('Scheduled')
+    await router.push({ name: 'schedules' })
   }
 }
 </script>
@@ -156,12 +191,19 @@ async function submit() {
             <TabsContent value="email" />
           </TabsRoot>
 
-          <Alert v-if="error" variant="destructive">{{ error }}</Alert>
+          <Alert v-if="error" variant="destructive">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span>{{ error }}</span>
+              <Button v-if="shortfall && session.can('topups:create')" type="button" size="sm" variant="outline" @click="buyMissing">
+                Buy {{ formatNumber(Math.max(shortfall.needed - shortfall.available, 1)) }} credits
+              </Button>
+            </div>
+          </Alert>
 
           <FormField
             label="Recipients"
             for="to"
-            :hint="channel === 'sms' ? 'Phone numbers in international format, e.g. +254712345678. One per line or comma-separated.' : 'Email addresses, one per line or comma-separated.'"
+            :hint="channel === 'sms' ? 'Phone numbers like 0712345678 or +254712345678. One per line or comma-separated.' : 'Email addresses, one per line or comma-separated.'"
           >
             <Textarea id="to" v-model="form.to" rows="3" :placeholder="channel === 'sms' ? '+254712345678' : 'jane@example.com'" />
           </FormField>
@@ -197,7 +239,7 @@ async function submit() {
             <Input id="subject" v-model="form.subject" />
           </FormField>
 
-          <FormField label="Message" for="message" hint="Personalise with {{name}} or any contact field, e.g. {{first_name}}.">
+          <FormField label="Message" for="message" hint="Personalise with {{name}} or any contact field. Add a fallback for people without one: {{name|Customer}}.">
             <Textarea id="message" v-model="form.message" rows="6" />
           </FormField>
           <p v-if="channel === 'sms' && form.message" class="text-muted-foreground -mt-3 text-xs" aria-live="polite">

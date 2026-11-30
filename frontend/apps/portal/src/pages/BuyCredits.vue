@@ -20,16 +20,21 @@ import {
   TabsList,
   TabsRoot,
   TabsTrigger,
+  toast,
 } from '@stemic/ui'
 import { CreditCard, Landmark, Smartphone } from 'lucide-vue-next'
 import { onBeforeUnmount, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { api } from '../api'
 import { run, useResource } from '../composables/useResource'
 import { statusVariant } from '../status'
 import type { MpesaPayment, PaybillDetails, PriceQuote } from '../types'
 
-const channel = ref('sms')
-const credits = ref<string | number | null>(1000)
+const route = useRoute()
+// "Buy N credits" from a refused send opens this page with ?channel=&credits=.
+const asked = Number(route.query.credits)
+const channel = ref(['sms', 'email', 'whatsapp'].includes(String(route.query.channel)) ? String(route.query.channel) : 'sms')
+const credits = ref<string | number | null>(Number.isInteger(asked) && asked > 0 ? asked : 1000)
 const phone = ref('')
 const email = ref('')
 const quote = ref<PriceQuote | null>(null)
@@ -53,9 +58,17 @@ watch(
   { immediate: true },
 )
 
-// While an M-Pesa prompt is open, check for the result every few seconds.
-const poll = setInterval(() => {
-  if (payments.data.value.some((p) => p.status === 'pending')) void payments.reload()
+// While an M-Pesa prompt is open, check for the result every few seconds,
+// and say so when the credits land.
+const poll = setInterval(async () => {
+  const pending = payments.data.value.filter((p) => p.status === 'pending').map((p) => p.id)
+  if (!pending.length) return
+  await payments.reload()
+  for (const p of payments.data.value) {
+    if (!pending.includes(p.id)) continue
+    if (p.status === 'succeeded') toast.success(`Payment received: ${formatNumber(p.credits)} ${p.channel === 'sms' ? 'SMS' : p.channel} credits added`)
+    else if (p.status === 'failed' || p.status === 'cancelled') toast.error('The M-Pesa payment did not go through')
+  }
 }, 4000)
 onBeforeUnmount(() => {
   clearInterval(poll)

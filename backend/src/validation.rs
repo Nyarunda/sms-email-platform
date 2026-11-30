@@ -5,11 +5,14 @@
 
 use std::collections::HashSet;
 
-/// Cleans a phone number and checks it's in international (E.164) format.
+/// Cleans a phone number and returns it in international (E.164) format.
 ///
 /// Accepts:  "+44 7700 900123", "+1 (415) 555-0123"
 /// Returns:  Some("+447700900123"), Some("+14155550123")
-/// Rejects:  "0712345678" (no country code), "+12" (too short), "hello"
+/// Kenyan numbers may also be typed the local way, as most customers do:
+///           "0712 345 678", "0110345678", "254712345678" -> "+254712345678"
+/// Rejects:  "0612345678" (no country code, not a Kenyan mobile), "+12"
+///           (too short), "hello"
 pub fn normalize_phone(raw: &str) -> Option<String> {
     // Remove spaces, dashes and brackets people often type.
     let cleaned: String = raw
@@ -17,7 +20,14 @@ pub fn normalize_phone(raw: &str) -> Option<String> {
         .filter(|c| !matches!(c, ' ' | '-' | '(' | ')' | '.'))
         .collect();
 
-    let digits = cleaned.strip_prefix('+')?;
+    let kenyan;
+    let digits = match cleaned.strip_prefix('+') {
+        Some(digits) => digits,
+        None => {
+            kenyan = kenyan_mobile(&cleaned)?;
+            kenyan.as_str()
+        }
+    };
 
     let right_length = (8..=15).contains(&digits.len());
     let only_digits = digits.chars().all(|c| c.is_ascii_digit());
@@ -28,6 +38,23 @@ pub fn normalize_phone(raw: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// "07XXXXXXXX" / "01XXXXXXXX" (local) or "2547XXXXXXXX" / "2541XXXXXXXX"
+/// (no plus) -> "2547XXXXXXXX". Only Kenyan mobile ranges, so a local number
+/// from anywhere else is still refused rather than guessed.
+fn kenyan_mobile(digits: &str) -> Option<String> {
+    let local = match (
+        digits.len(),
+        digits.strip_prefix('0'),
+        digits.strip_prefix("254"),
+    ) {
+        (10, Some(rest), _) | (12, _, Some(rest)) => rest,
+        _ => return None,
+    };
+    let mobile = (local.starts_with('7') || local.starts_with('1'))
+        && local.chars().all(|c| c.is_ascii_digit());
+    mobile.then(|| format!("254{local}"))
 }
 
 /// A simple email check. It won't catch every bad address (only sending can
@@ -76,7 +103,23 @@ mod tests {
             normalize_phone("+1 (415) 555-0123").as_deref(),
             Some("+14155550123")
         );
-        assert_eq!(normalize_phone("0712345678"), None);
+        // Kenyan numbers typed the local way.
+        for local in ["0712345678", "0712 345 678", "254712345678", "0712-345-678"] {
+            assert_eq!(
+                normalize_phone(local).as_deref(),
+                Some("+254712345678"),
+                "{local}"
+            );
+        }
+        assert_eq!(
+            normalize_phone("0110345678").as_deref(),
+            Some("+254110345678")
+        );
+        // Not a Kenyan mobile, and no country code: refused, not guessed.
+        assert_eq!(normalize_phone("0612345678"), None);
+        assert_eq!(normalize_phone("071234567"), None);
+        assert_eq!(normalize_phone("447700900123"), None);
+        assert_eq!(normalize_phone("2546123456789"), None);
         assert_eq!(normalize_phone("+12"), None);
         assert_eq!(normalize_phone("+0123456789"), None);
         assert_eq!(normalize_phone("+44abc900123"), None);

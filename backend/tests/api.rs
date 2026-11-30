@@ -1835,7 +1835,7 @@ async fn send_sms_validation(pool: PgPool) {
         (vec!["+447700900001"], "   ".into()),
         (vec!["+447700900001"], "a".repeat(1_601)),
         (vec!["+447700900001"], "bad\0char".into()),
-        (vec!["0712345678"], "hi".into()),
+        (vec!["0612345678"], "hi".into()),
         (vec!["+447700900001", "hello"], "hi".into()),
         (vec![], "hi".into()),
         (too_many, "hi".into()),
@@ -1853,6 +1853,37 @@ async fn send_sms_validation(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn kenyan_numbers_typed_locally_are_accepted(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 10).await;
+
+    let r = app
+        .send_sms(&company.key, &["0712 345 678", "254110345678"], "hi")
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    let mut stored: Vec<String> =
+        sqlx::query_scalar("SELECT recipient FROM messages ORDER BY recipient")
+            .fetch_all(&app.state.db)
+            .await
+            .unwrap();
+    stored.sort();
+    assert_eq!(stored, vec!["+254110345678", "+254712345678"]);
+
+    // Contacts too.
+    let r = app
+        .public(
+            "POST",
+            "/v1/contacts",
+            Some(&company.owner),
+            Some(json!({ "name": "Amina", "phone": "0700000004" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.body["phone"], "+254700000004");
+}
+
+#[sqlx::test]
 async fn send_sms_without_enough_credits_changes_nothing(pool: PgPool) {
     let app = TestApp::new(pool).await;
     let company = app.create_company("Acme").await;
@@ -1867,6 +1898,10 @@ async fn send_sms_without_enough_credits_changes_nothing(pool: PgPool) {
         .as_str()
         .unwrap()
         .contains("need 10, have 5"));
+    // The numbers, so the portal can offer to buy exactly what's missing.
+    assert_eq!(r.body["channel"], "sms");
+    assert_eq!(r.body["needed"], 10);
+    assert_eq!(r.body["available"], 5);
     assert_eq!(app.balance(&company.id, Channel::Sms).await, 5);
     assert_eq!(app.count("SELECT COUNT(*) FROM messages").await, 0);
     assert_eq!(app.count("SELECT COUNT(*) FROM batches").await, 0);
@@ -2017,6 +2052,7 @@ async fn batch_status_and_isolation_between_companies(pool: PgPool) {
     assert_eq!(r.body["channel"], "sms");
     assert_eq!(r.body["body"], "hi");
     assert!(r.body["subject"].is_null());
+    assert_eq!(r.body["personalised"], false);
 
     assert_eq!(
         app.public("GET", &url, Some(&b.key), None).await.status,
@@ -4204,11 +4240,12 @@ async fn contacts_crud_import_and_isolation(pool: PgPool) {
             "/v1/contacts",
             Some(token),
             Some(json!({
-                "name": "Wanjiku Kamau", "phone": "0712 345 678", "attributes": { "balance": 1200 }
+                "name": "Wanjiku Kamau", "phone": "0612 345 678", "attributes": { "balance": 1200 }
             })),
         )
         .await;
-    // Local numbers without a country code are refused (international format only).
+    // Local numbers without a country code are refused unless they're Kenyan
+    // mobiles (0712..., which become +254712...).
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
     let r = app
         .public("POST", "/v1/contacts", Some(token), Some(json!({
@@ -4641,6 +4678,48 @@ async fn personalised_send_to_a_group(pool: PgPool) {
     assert_eq!(
         body_for("+254799000000").await,
         "Hi Parent, balance 0. Moi Girls thanks you."
+    );
+
+    // The portal's message page: flagged personalised, each person's text listed.
+    let batch_url = format!("/v1/batches/{}", r.body["batch_id"].as_str().unwrap());
+    let status = app.public("GET", &batch_url, Some(token), None).await;
+    assert_eq!(status.body["personalised"], true, "{:?}", status.body);
+    let list = app
+        .public(
+            "GET",
+            &format!(
+                "/v1/messages?batch_id={}",
+                r.body["batch_id"].as_str().unwrap()
+            ),
+            Some(token),
+            None,
+        )
+        .await;
+    assert_eq!(list.status, StatusCode::OK, "{:?}", list.body);
+    let texts: Vec<(String, String)> = list.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["recipient"].as_str().unwrap().to_string(),
+                m["text"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert!(
+        texts.contains(&(
+            "+254712000001".into(),
+            "Hi Wanjiku, balance 4,500. Moi Girls thanks you.".into()
+        )),
+        "{texts:?}"
+    );
+    assert!(
+        texts.contains(&(
+            "+254799000000".into(),
+            "Hi Parent, balance 0. Moi Girls thanks you.".into()
+        )),
+        "{texts:?}"
     );
 
     // The worker sends the personalised text.

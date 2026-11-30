@@ -77,16 +77,17 @@ const canChange = computed(() => {
   return !!b && session.can(b.channel === 'email' ? 'email:send' : b.channel === 'whatsapp' ? 'whatsapp:send' : 'sms:send')
 })
 const pending = computed(() => (batch.data.value ? batch.data.value.queued : 0))
-const personalised = computed(() => /\{\{\s*\w+\s*\}\}/.test(batch.data.value?.body ?? ''))
+const personalised = computed(() => !!batch.data.value?.personalised)
 
-const columns: Column[] = [
+const columns = computed<Column[]>(() => [
   { key: 'recipient', label: 'Recipient' },
+  ...(personalised.value ? [{ key: 'text', label: 'Message' }] : []),
   { key: 'status', label: 'Status' },
   { key: 'delivery_status', label: 'Delivery' },
   { key: 'credits', label: 'Credits', align: 'right' },
   { key: 'sent_at', label: 'Sent' },
   { key: 'detail', label: 'Detail' },
-]
+])
 
 async function cancel() {
   if (!(await confirm({ title: 'Cancel unsent messages?', description: `${pending.value} message(s) not sent yet will be cancelled and their credits refunded.`, confirmLabel: 'Cancel them', destructive: true }))) return
@@ -134,7 +135,7 @@ async function retry() {
           Message
           <Badge :variant="batch.data.value.finished ? 'success' : 'warning'">{{ batch.data.value.finished ? 'Finished' : 'Sending' }}</Badge>
         </CardTitle>
-        <CardDescription v-if="personalised">Personalised: each person got this with their own details filled in.</CardDescription>
+        <CardDescription v-if="personalised">Personalised: each person got their own version, shown in the list below.</CardDescription>
       </CardHeader>
       <CardContent>
         <dl class="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-[8rem_1fr]">
@@ -144,8 +145,10 @@ async function retry() {
             <dt class="text-muted-foreground">Subject</dt>
             <dd>{{ batch.data.value.subject }}</dd>
           </template>
-          <dt class="text-muted-foreground">{{ batch.data.value.channel === 'whatsapp' ? 'Template' : 'Text' }}</dt>
-          <dd class="bg-muted/40 rounded-lg border p-3 break-words whitespace-pre-wrap">{{ batch.data.value.body }}</dd>
+          <template v-if="!personalised">
+            <dt class="text-muted-foreground">{{ batch.data.value.channel === 'whatsapp' ? 'Template' : 'Text' }}</dt>
+            <dd class="bg-muted/40 rounded-lg border p-3 break-words whitespace-pre-wrap">{{ batch.data.value.body }}</dd>
+          </template>
         </dl>
       </CardContent>
     </Card>
@@ -157,6 +160,9 @@ async function retry() {
       </CardHeader>
       <CardContent>
         <DataTable :columns="columns" :rows="rows" :loading="recipients.loading.value" row-key="id" empty-title="No recipients">
+          <template #cell-text="{ row }">
+            <span class="line-clamp-2 max-w-md text-xs" :title="(row as Message).text">{{ (row as Message).text }}</span>
+          </template>
           <template #cell-status="{ row }"><Badge :variant="statusVariant((row as Message).status)">{{ (row as Message).status }}</Badge></template>
           <template #cell-delivery_status="{ row }">
             <Badge v-if="(row as Message).delivery_status" :variant="statusVariant((row as Message).delivery_status!)">{{ (row as Message).delivery_status }}</Badge>

@@ -24,6 +24,7 @@ const routes: RouteRecordRaw[] = [
       { path: '', name: 'dashboard', component: () => import('./pages/Dashboard.vue'), meta: { title: 'Dashboard' } },
       { path: 'send', name: 'send', component: () => import('./pages/Send.vue'), meta: { title: 'Send', permission: 'sms:send|email:send' } },
       { path: 'messages', name: 'messages', component: () => import('./pages/Messages.vue'), meta: { title: 'Messages', permission: 'batches:read' } },
+      { path: 'scheduled', name: 'schedules', component: () => import('./pages/Schedules.vue'), meta: { title: 'Scheduled', permission: 'batches:read' } },
       { path: 'messages/:id', name: 'batch', component: () => import('./pages/Batch.vue'), meta: { title: 'Message details', permission: 'batches:read' } },
       // Old address, kept so links already shared still work.
       { path: 'messages/batches/:id', redirect: (to) => ({ name: 'batch', params: { id: to.params.id } }) },

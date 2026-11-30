@@ -19,6 +19,15 @@ watch(
 )
 async function saveAlerts() {
   const body = Object.fromEntries(Object.entries(alerts).map(([k, v]) => [k, Number(v)]))
+  for (const [name, warning, critical] of [
+    ['SMS', body.sms_warning_at, body.sms_critical_at],
+    ['Email', body.email_warning_at, body.email_critical_at],
+  ] as const) {
+    if ((critical ?? 0) >= (warning ?? 0)) {
+      toast.error(`${name}: the critical level must be lower than the warning level.`)
+      return
+    }
+  }
   if (await run(() => api.put('/v1/account/alerts', body), 'Alert levels saved')) void account.reload()
 }
 
