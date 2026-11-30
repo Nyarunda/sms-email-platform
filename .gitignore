@@ -1,4 +1,11 @@
-/target
+# Backend (Rust)
+/backend/target
 .env
 test-results.log
 dependency-analysis.log
+
+# Frontend (Vue)
+node_modules/
+dist/
+*.tsbuildinfo
+.vite/
