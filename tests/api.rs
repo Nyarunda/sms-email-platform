@@ -6464,10 +6464,14 @@ async fn card_payments_are_checked_with_the_provider_before_crediting(pool: PgPo
         )
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
-    // Staff see card payments.
+    // Staff see card payments: by default only those needing review.
     let r = app.as_owner("GET", "/admin/card-payments", None).await;
+    assert_eq!((r.status, r.body.clone()), (StatusCode::OK, json!([])));
+    let r = app
+        .as_owner("GET", "/admin/card-payments?status=succeeded", None)
+        .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
-    assert!(r.body.to_string().contains("succeeded"), "{:?}", r.body);
+    assert_eq!(r.body[0]["id"], payment_id.as_str(), "{:?}", r.body);
     let r = app
         .public(
             "GET",
