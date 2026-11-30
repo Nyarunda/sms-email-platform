@@ -5,15 +5,14 @@
 //! priority 20. For every message the router tries the channel's enabled
 //! accounts in priority order:
 //!
-//!   * success                      -> done; we record which account sent it
-//!   * TEMPORARY failure            -> the message certainly didn't go out,
-//!                                     so try the next account straight away
-//!   * THROTTLED ("slow down")      -> pause that account briefly, try the next
-//!   * PERMANENT failure            -> the recipient is the problem (bad number):
-//!                                     another provider won't help, stop
-//!   * UNCERTAIN (reply lost)       -> it MAY have been sent: trying another
-//!                                     provider could deliver it twice, so stop
-//!                                     and let the worker's policy decide
+//! - Success: done. We record which account sent it.
+//! - TEMPORARY failure: the message certainly didn't go out, so try the next
+//!   account straight away.
+//! - THROTTLED ("slow down"): pause that account briefly, try the next.
+//! - PERMANENT failure: the recipient is the problem (bad number). Another
+//!   provider won't help, so stop.
+//! - UNCERTAIN (reply lost): it MAY have been sent. Trying another provider
+//!   could deliver it twice, so stop and let the worker's policy decide.
 //!
 //! CIRCUIT BREAKER: an account that fails 5 times in a row is skipped for
 //! 30 seconds ("the circuit opens"), so a provider outage doesn't make every

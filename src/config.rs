@@ -507,6 +507,7 @@ mod tests {
             .validate()
             .unwrap_err()
             .contains("SMS_PROVIDER must be one of"));
+        config.sms_provider = "database".into();
 
         config.delivery_webhook_secret = "too-short".into();
         assert!(config
