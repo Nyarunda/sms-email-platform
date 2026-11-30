@@ -129,16 +129,15 @@ jobs:
         with:
           node-version: 22
       # Until package-lock.json is committed, install from package.json and
-      # publish the resulting lock file so it can be committed.
+      # print the resulting lock file so it can be committed.
       - name: Install
         run: |
           if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: package-lock
-          path: frontend/package-lock.json
-          if-no-files-found: ignore
+      - name: Print the generated lock file (only until it is committed)
+        run: |
+          if ! git ls-files --error-unmatch package-lock.json >/dev/null 2>&1; then
+            gzip -9c package-lock.json | base64 -w 0 | fold -w 3000 | sed 's/^/LOCKFILE:/'
+          fi
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
