@@ -48,7 +48,7 @@ function close() {
 
 <template>
   <PageHeader title="API keys" description="For your software to send messages through Stemic. Also the password for SMTP.">
-    <template #actions><Button @click="open = true"><Plus /> Create key</Button></template>
+    <template #actions><Button size="sm" @click="open = true"><Plus /> Create key</Button></template>
   </PageHeader>
 
   <DataTable

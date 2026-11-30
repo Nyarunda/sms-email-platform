@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { AppShell, DropdownMenuItem, type NavGroup, type NavItem } from '@stemic/ui'
 import {
+  CircleUser,
+  CreditCard,
   FileText,
   KeyRound,
   LayoutDashboard,
@@ -71,14 +73,17 @@ async function signOut() {
 <template>
   <AppShell
     brand="Stemic"
-    brand-subtitle="Messaging"
     :nav="nav"
     :user-name="session.displayName"
-    :user-detail="session.role"
+    :user-email="session.role"
+    :quick-action="session.can('sms:send') || session.can('email:send') ? { label: 'Send message', to: '/send', icon: Send } : undefined"
+    :secondary-action="session.can('batches:read') ? { label: 'Messages', to: '/messages', icon: ListChecks } : undefined"
+    :support="{ title: 'Need a hand?', text: 'Questions about sending, sender IDs or billing? Contact Stemic support and we\'ll help.' }"
     @sign-out="signOut"
   >
     <template #user-menu>
-      <DropdownMenuItem @select="router.push({ name: 'settings' })"><Settings aria-hidden="true" /> Settings</DropdownMenuItem>
+      <DropdownMenuItem @select="router.push({ name: 'settings' })"><CircleUser aria-hidden="true" /> Account</DropdownMenuItem>
+      <DropdownMenuItem v-if="session.can('transactions:read')" @select="router.push({ name: 'statement' })"><CreditCard aria-hidden="true" /> Billing</DropdownMenuItem>
     </template>
     <RouterView />
   </AppShell>

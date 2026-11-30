@@ -20,11 +20,10 @@ async function signOut() {
 
 <template>
   <AppShell
-    brand="Stemic"
-    brand-subtitle="Staff console"
+    brand="Stemic Console"
     :nav="nav"
     :user-name="session.me?.name ?? ''"
-    :user-detail="session.me?.email"
+    :user-email="session.me?.email"
     @sign-out="signOut"
   >
     <template #header>

@@ -7,7 +7,9 @@ import { defineConfig } from 'vite'
 // In development the API runs separately (cargo run): requests to /v1 are
 // forwarded to it, so the browser sees one origin, as in production behind
 // the reverse proxy. Set STEMIC_API to point elsewhere.
-const api = process.env.STEMIC_API ?? 'http://localhost:8080'
+// 127.0.0.1, not localhost: Node may resolve localhost to IPv6 (::1) while the
+// API listens on IPv4 (0.0.0.0:8080), and every request would fail.
+const api = process.env.STEMIC_API ?? 'http://127.0.0.1:8080'
 
 export default defineConfig({
   plugins: [vue(), tailwindcss()],

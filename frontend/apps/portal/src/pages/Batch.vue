@@ -59,10 +59,10 @@ async function retry() {
 <template>
   <PageHeader title="Batch" :description="batch.data.value ? `${batch.data.value.channel.toUpperCase()} · created ${formatDate(batch.data.value.created_at)}` : undefined">
     <template #actions>
-      <Button variant="ghost" @click="router.push({ name: 'messages' })"><ArrowLeft /> Messages</Button>
-      <Button variant="outline" :loading="batch.loading.value" @click="batch.reload()"><RefreshCw /> Refresh</Button>
-      <Button v-if="canChange && pending > 0" variant="outline" @click="cancel"><Ban /> Cancel unsent</Button>
-      <Button v-if="canChange && (batch.data.value?.failed ?? 0) > 0" @click="retry"><RotateCcw /> Retry failed</Button>
+      <Button size="sm" variant="ghost" @click="router.push({ name: 'messages' })"><ArrowLeft /> Messages</Button>
+      <Button size="sm" variant="outline" :loading="batch.loading.value" @click="batch.reload()"><RefreshCw /> Refresh</Button>
+      <Button size="sm" v-if="canChange && pending > 0" variant="outline" @click="cancel"><Ban /> Cancel unsent</Button>
+      <Button size="sm" v-if="canChange && (batch.data.value?.failed ?? 0) > 0" @click="retry"><RotateCcw /> Retry failed</Button>
     </template>
   </PageHeader>
 

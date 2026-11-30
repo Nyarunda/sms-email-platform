@@ -74,7 +74,7 @@ const columns: Column[] = [
 <template>
   <PageHeader title="Messages" description="Every message you've sent, with its delivery status.">
     <template #actions>
-      <Button variant="outline" @click="exportCsv"><Download /> Export CSV</Button>
+      <Button size="sm" variant="outline" @click="exportCsv"><Download /> Export CSV</Button>
     </template>
   </PageHeader>
 

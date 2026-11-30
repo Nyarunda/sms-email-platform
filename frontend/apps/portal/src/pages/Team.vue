@@ -43,7 +43,7 @@ function close() {
 
 <template>
   <PageHeader title="Team" description="People who can sign in to your account, and what each may do.">
-    <template #actions><Button @click="open = true"><UserPlus /> Add person</Button></template>
+    <template #actions><Button size="sm" @click="open = true"><UserPlus /> Add person</Button></template>
   </PageHeader>
 
   <DataTable

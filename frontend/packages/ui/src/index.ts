@@ -46,6 +46,9 @@ export { default as TabsTrigger } from './components/ui/TabsTrigger.vue'
 export { default as Textarea } from './components/ui/Textarea.vue'
 
 export { default as AppShell } from './components/layout/AppShell.vue'
+export { default as AuthLayout } from './components/layout/AuthLayout.vue'
+export { default as AppLogo } from './components/layout/AppLogo.vue'
+export { default as CommandSearch } from './components/layout/CommandSearch.vue'
 export { default as PageHeader } from './components/layout/PageHeader.vue'
 export { default as ThemeToggle } from './components/layout/ThemeToggle.vue'
 

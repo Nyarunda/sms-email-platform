@@ -6,7 +6,7 @@ const props = defineProps<{ label: string; for?: string; hint?: string; error?: 
 </script>
 
 <template>
-  <div class="grid gap-2">
+  <div class="grid gap-1.5">
     <Label :for="props.for">
       {{ props.label }}<span v-if="props.required" class="text-destructive" aria-hidden="true">*</span>
     </Label>

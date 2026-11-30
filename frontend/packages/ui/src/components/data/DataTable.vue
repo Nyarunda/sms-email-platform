@@ -41,29 +41,29 @@ function display(value: unknown): string {
 </script>
 
 <template>
-  <div class="overflow-hidden rounded-lg border">
+  <div class="bg-card overflow-hidden rounded-lg border">
     <Table>
-      <TableHeader class="bg-muted/50">
+      <TableHeader class="bg-muted/15">
         <TableRow class="hover:bg-transparent">
-          <TableHead v-for="column in props.columns" :key="column.key" :class="cn(alignClass(column.align), column.class)">
+          <TableHead v-for="column in props.columns" :key="column.key" :class="cn('h-11 p-3 font-medium', alignClass(column.align), column.class)">
             {{ column.label }}
           </TableHead>
-          <TableHead v-if="$slots.actions" class="w-0"><span class="sr-only">Actions</span></TableHead>
+          <TableHead v-if="$slots.actions" class="h-11 w-0 p-3"><span class="sr-only">Actions</span></TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
         <template v-if="props.loading">
           <TableRow v-for="i in 5" :key="`loading-${i}`">
-            <TableCell v-for="column in props.columns" :key="column.key"><Skeleton class="h-4 w-full max-w-32" /></TableCell>
+            <TableCell v-for="column in props.columns" :key="column.key" class="p-3"><Skeleton class="h-4 w-full max-w-32" /></TableCell>
             <TableCell v-if="$slots.actions" />
           </TableRow>
         </template>
         <template v-else-if="props.rows.length">
           <TableRow v-for="(row, index) in props.rows" :key="String(cell(row, props.rowKey) ?? index)">
-            <TableCell v-for="column in props.columns" :key="column.key" :class="cn(alignClass(column.align), column.class)">
+            <TableCell v-for="column in props.columns" :key="column.key" :class="cn('p-3', alignClass(column.align), column.class)">
               <slot :name="`cell-${column.key}`" :row="row" :value="cell(row, column.key)">{{ display(cell(row, column.key)) }}</slot>
             </TableCell>
-            <TableCell v-if="$slots.actions" class="text-right whitespace-nowrap">
+            <TableCell v-if="$slots.actions" class="p-3 text-right whitespace-nowrap">
               <slot name="actions" :row="row" />
             </TableCell>
           </TableRow>

@@ -30,7 +30,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <AuthLayout title="Confirming your email">
+  <AuthLayout panel-title="Almost there" panel-text="Confirming your email" title="Confirming your email">
     <p v-if="state === 'working'" class="text-muted-foreground text-sm">One moment…</p>
     <div v-else-if="state === 'done'" class="grid gap-4">
       <Alert>Your email is confirmed and your account is ready.</Alert>

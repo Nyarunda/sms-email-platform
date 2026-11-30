@@ -1,14 +1,20 @@
 <script setup lang="ts">
-import { Moon, Sun } from 'lucide-vue-next'
+import { Monitor, Moon, Sun } from 'lucide-vue-next'
+import { computed } from 'vue'
 import Button from '../ui/Button.vue'
 import { useTheme } from '../../composables/useTheme'
 
-const { toggle } = useTheme()
+const props = withDefaults(defineProps<{ variant?: 'default' | 'ghost' | 'outline' }>(), { variant: 'default' })
+const { choice, cycle } = useTheme()
+const label = computed(() => `Theme: ${choice.value === 'auto' ? 'system' : choice.value}. Click to change.`)
 </script>
 
 <template>
-  <Button variant="ghost" size="icon" aria-label="Switch light or dark mode" @click="toggle">
-    <Sun class="dark:hidden" />
-    <Moon class="hidden dark:block" />
+  <Button :variant="props.variant" size="icon" :aria-label="label" :title="label" @click="cycle">
+    <Monitor v-if="choice === 'auto'" />
+    <template v-else>
+      <Sun class="hidden dark:block" />
+      <Moon class="block dark:hidden" />
+    </template>
   </Button>
 </template>

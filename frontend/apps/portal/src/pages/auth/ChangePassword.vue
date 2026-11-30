@@ -36,7 +36,7 @@ async function submit() {
 </script>
 
 <template>
-  <AuthLayout title="Choose a new password" description="You signed in with a temporary password. Pick your own to continue.">
+  <AuthLayout panel-title="One more step" panel-text="Choose your own password" title="Choose a new password" description="You signed in with a temporary password. Pick your own to continue.">
     <form class="grid gap-4" @submit.prevent="submit">
       <Alert v-if="error" variant="destructive">{{ error }}</Alert>
       <FormField label="Temporary password" for="current">

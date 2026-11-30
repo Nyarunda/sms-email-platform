@@ -5,5 +5,5 @@ const props = defineProps<{ class?: string }>()
 </script>
 
 <template>
-  <th scope="col" :class="cn('text-muted-foreground h-10 px-2 text-left align-middle font-medium whitespace-nowrap', props.class)"><slot /></th>
+  <th scope="col" :class="cn('h-10 px-2 text-left align-middle font-medium whitespace-nowrap text-foreground', props.class)"><slot /></th>
 </template>
