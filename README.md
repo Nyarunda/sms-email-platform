@@ -451,6 +451,16 @@ address already has an account. Set `SELF_SIGNUP=false` to close sign-up, and
 `SIGNUP_FREE_SMS_CREDITS` / `SIGNUP_FREE_EMAIL_CREDITS` to give starter credits on
 verification (default 0).
 
+## 6e. Sending email from your own domain
+
+`POST /v1/email-domains {"domain": "acme.co.ke"}` returns the DNS records to add: three
+DKIM CNAMEs (required), plus SPF and DMARC records (recommended). After adding them,
+`POST /v1/email-domains/{id}/check`; once it says `verified`, emails can be sent with
+`"from": "billing@acme.co.ke"` (in `/v1/email` or `/v1/send`). Without `from`, mail
+goes from the platform's `EMAIL_FROM`. A domain belongs to one company on the
+platform. Domains are registered with the first working Amazon SES account
+(provider accounts) or the SES fallback; a backup SES account needs them too.
+
 ## 7. Selling credits with M-Pesa
 
 Companies buy credits themselves (`POST /v1/topups/mpesa`): they get the M-Pesa PIN

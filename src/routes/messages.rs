@@ -70,6 +70,7 @@ pub async fn send_sms(
             None => client.sender_id.clone(),
             Some(from) => sending::sender_for(&state, client.client_id, Some(from)).await?,
         },
+        from_address: None,
         subject: None,
         body: req.message,
         body_html: None,
@@ -96,6 +97,9 @@ pub struct SendEmailRequest {
     body: String,
     /// Optional HTML version, shown by email apps that support it.
     html: Option<String>,
+    /// Optional: send from your own address, on a verified domain
+    /// (see /v1/email-domains). Default: the platform's address.
+    from: Option<String>,
 }
 
 pub async fn send_email(
@@ -118,9 +122,13 @@ pub async fn send_email(
         ));
     }
 
+    // Optional: an address on one of the company's verified domains.
+    let from_address =
+        sending::email_from_for(&state, client.client_id, req.from.as_deref()).await?;
     let batch = NewBatch {
         channel: Channel::Email,
         sender_id: None,
+        from_address,
         subject: Some(subject),
         body: req.body,
         body_html: req.html,

@@ -13,6 +13,7 @@ mod admin;
 mod api_keys;
 mod contacts;
 mod delivery;
+mod email_domains;
 pub mod invoices;
 mod messages;
 pub mod payments;
@@ -99,6 +100,12 @@ pub fn public_router(state: AppState) -> Router {
             "/v1/sender-ids/{id}/default",
             post(sender_ids::make_default),
         )
+        .route(
+            "/v1/email-domains",
+            get(email_domains::list).post(email_domains::add),
+        )
+        .route("/v1/email-domains/{id}", delete(email_domains::remove))
+        .route("/v1/email-domains/{id}/check", post(email_domains::check))
         .route("/v1/invoices", get(invoices::list_invoices))
         .route("/v1/invoices/{id}", get(invoices::get_invoice))
         .route("/v1/pricing", get(pricing::price_list))

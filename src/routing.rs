@@ -334,20 +334,53 @@ impl ProviderRouter {
         body_text: &str,
         body_html: Option<&str>,
     ) -> Delivery {
+        self.send_email_from(db, secrets, None, to, subject, body_text, body_html)
+            .await
+    }
+
+    /// Like `send_email`, from a company's verified address.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_email_from(
+        &self,
+        db: &PgPool,
+        secrets: &SecretBox,
+        from: Option<&str>,
+        to: &str,
+        subject: &str,
+        body_text: &str,
+        body_html: Option<&str>,
+    ) -> Delivery {
         let snapshot = self.fresh(db, secrets).await;
         if snapshot.email.is_empty() {
             return Delivery {
                 result: self
                     .fallback_email
-                    .send(to, subject, body_text, body_html)
+                    .send_from(from, to, subject, body_text, body_html)
                     .await,
                 account_id: None,
             };
         }
         try_in_order(&snapshot.email, |provider| async move {
-            provider.send(to, subject, body_text, body_html).await
+            provider
+                .send_from(from, to, subject, body_text, body_html)
+                .await
         })
         .await
+    }
+
+    /// The email provider that holds companies' sending domains: the first
+    /// working email account, else the environment fallback. (A domain is
+    /// verified in ONE provider account; backups need it added there too.)
+    pub async fn primary_email(
+        &self,
+        db: &PgPool,
+        secrets: &SecretBox,
+    ) -> (Option<Uuid>, Arc<EmailProvider>) {
+        let snapshot = self.fresh(db, secrets).await;
+        match snapshot.email.first() {
+            Some(route) => (Some(route.account_id), route.provider.clone()),
+            None => (None, self.fallback_email.clone()),
+        }
     }
 
     /// Health of one account, for the admin API.
