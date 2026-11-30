@@ -63,7 +63,7 @@ pub async fn send_sms(
     // Cost per recipient = number of segments.
     let credits_each = sms_segments(&req.message);
 
-    let batch = NewBatch {
+    let mut batch = NewBatch {
         channel: Channel::Sms,
         // No `from`: the default from the login cache, saving a query per send.
         sender_id: match req.from.as_deref() {
@@ -81,7 +81,9 @@ pub async fn send_sms(
             .into_iter()
             .map(|r| NewMessage::plain(r, credits_each))
             .collect(),
+        hold: None,
     };
+    batch.hold = super::approvals::hold_for(&state, &client, batch.messages.len()).await?;
     let key = super::idempotency_key(&headers)?;
     let response = sending::queue_batch(&state, client.client_id, key, batch).await?;
     Ok((StatusCode::ACCEPTED, Json(response)))
@@ -128,7 +130,7 @@ pub async fn send_email(
     // Optional: an address on one of the company's verified domains.
     let from_address =
         sending::email_from_for(&state, client.client_id, req.from.as_deref()).await?;
-    let batch = NewBatch {
+    let mut batch = NewBatch {
         channel: Channel::Email,
         sender_id: None,
         from_address,
@@ -142,7 +144,9 @@ pub async fn send_email(
             .into_iter()
             .map(|r| NewMessage::plain(r, 1)) // 1 credit per email
             .collect(),
+        hold: None,
     };
+    batch.hold = super::approvals::hold_for(&state, &client, batch.messages.len()).await?;
     let key = super::idempotency_key(&headers)?;
     let response = sending::queue_batch(&state, client.client_id, key, batch).await?;
     Ok((StatusCode::ACCEPTED, Json(response)))
@@ -159,15 +163,15 @@ pub async fn batch_status(
 ) -> Result<Json<Value>, AppError> {
     // `AND client_id = $2` is essential: a client must never see another
     // client's batches, even if they guess the ID.
-    let batch: Option<(String, i32, i64, Timestamp)> = sqlx::query_as(
-        "SELECT channel, total_messages, credits_charged, created_at
+    let batch: Option<(String, i32, i64, Timestamp, String, Option<String>)> = sqlx::query_as(
+        "SELECT channel, total_messages, credits_charged, created_at, approval_status, review_note
          FROM batches WHERE id = $1 AND client_id = $2",
     )
     .bind(batch_id)
     .bind(client.client_id)
     .fetch_optional(&state.db)
     .await?;
-    let (channel, total, charged, created_at) =
+    let (channel, total, charged, created_at, approval_status, review_note) =
         batch.ok_or_else(|| AppError::NotFound("batch not found".into()))?;
 
     // Count messages by status, and by what the network finally reported.
@@ -216,6 +220,9 @@ pub async fn batch_status(
         "created_at": created_at,
         "total": total,
         "credits_charged": charged,
+        // not_required | pending | approved | rejected | cancelled
+        "approval_status": approval_status,
+        "review_note": review_note,
         "queued": status_count("queued"),
         "sending": status_count("sending"),
         "sent": sent,
@@ -287,6 +294,13 @@ pub async fn cancel_batch(
     .fetch_all(&mut *tx)
     .await?;
     let refund: i64 = cancelled.iter().sum();
+    // A send waiting for approval is withdrawn.
+    sqlx::query(
+        "UPDATE batches SET approval_status = 'cancelled' WHERE id = $1 AND approval_status = 'pending'",
+    )
+    .bind(batch_id)
+    .execute(&mut *tx)
+    .await?;
     let balance = if refund > 0 {
         Some(
             credits::refund(

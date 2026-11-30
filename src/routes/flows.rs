@@ -899,7 +899,7 @@ pub async fn send_survey(
     }
     let ids: Vec<i64> = started.iter().map(|(id, _)| *id).collect();
     let credits_each = sms_segments(&body);
-    let batch = NewBatch {
+    let mut batch = NewBatch {
         channel: Channel::Sms,
         sender_id: Some(number.clone()),
         from_address: None,
@@ -913,7 +913,9 @@ pub async fn send_survey(
             .collect(),
         body,
         body_html: None,
+        hold: None,
     };
+    batch.hold = super::approvals::hold_for(&state, &client, batch.messages.len()).await?;
     match sending::queue_batch(&state, client.client_id, None, batch).await {
         Ok(batch) => Ok((
             StatusCode::ACCEPTED,
@@ -985,6 +987,7 @@ pub async fn continue_sms_survey(
         )],
         body: screen.text,
         body_html: None,
+        hold: None,
     };
     if let Err(err) = sending::queue_batch(state, client_id, None, batch).await {
         tracing::warn!(

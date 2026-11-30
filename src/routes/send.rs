@@ -87,9 +87,10 @@ pub async fn send(
         from: req.from,
     };
     // Checks everything and prices every message. Nothing is charged here.
-    let batch = sending::resolve(&state, client.client_id, &spec).await?;
+    let mut batch = sending::resolve(&state, client.client_id, &spec).await?;
 
     if req.send_at.is_none() && repeat == "none" {
+        batch.hold = super::approvals::hold_for(&state, &client, batch.messages.len()).await?;
         let key = super::idempotency_key(&headers)?;
         let response = sending::queue_batch(&state, client.client_id, key, batch).await?;
         return Ok((StatusCode::ACCEPTED, Json(response)));

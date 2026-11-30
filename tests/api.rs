@@ -1118,7 +1118,7 @@ async fn me_shows_role_and_permissions(pool: PgPool) {
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.body["actor"]["type"], "user");
     assert_eq!(r.body["actor"]["role"], "owner");
-    assert_eq!(r.body["permissions"].as_array().unwrap().len(), 18);
+    assert_eq!(r.body["permissions"].as_array().unwrap().len(), 19);
 
     let r = app.public("GET", "/v1/me", Some(&company.key), None).await;
     assert_eq!(r.body["actor"]["type"], "api_key");
@@ -8232,5 +8232,212 @@ async fn sms_surveys_follow_the_answers(pool: PgPool) {
         app.count("SELECT COUNT(*) FROM flow_sessions WHERE status = 'abandoned'")
             .await,
         1
+    );
+}
+
+// ===========================================================================
+// 32. Campaign approval
+// ===========================================================================
+
+#[sqlx::test]
+async fn big_sends_wait_for_a_second_person(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 100).await;
+    let (_, sender) = app.add_member(&company, "sender").await;
+    let (_, admin) = app.add_member(&company, "admin").await;
+    let three = ["+254712000001", "+254712000002", "+254712000003"];
+
+    // Only approvers set the rule.
+    let rule = json!({ "threshold": 3 });
+    let r = app
+        .public(
+            "PUT",
+            "/v1/account/approval-rule",
+            Some(&sender),
+            Some(rule.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = app
+        .public(
+            "PUT",
+            "/v1/account/approval-rule",
+            Some(&company.owner),
+            Some(json!({ "threshold": 0 })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = app
+        .public(
+            "PUT",
+            "/v1/account/approval-rule",
+            Some(&company.owner),
+            Some(rule),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+
+    // Small sends and approvers' own sends go straight out.
+    let r = app.send_sms(&sender, &three[..2], "small").await;
+    assert_eq!(r.body["status"], "queued");
+    let r = app.send_sms(&admin, &three, "admin's own").await;
+    assert_eq!(r.body["status"], "queued");
+
+    // A sender's (or an API key's) big send is charged but held.
+    let r = app.send_sms(&sender, &three, "Big sale!").await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    assert_eq!(r.body["status"], "pending_approval");
+    let held = r.body["batch_id"].as_str().unwrap().to_string();
+    let r = app.send_sms(&company.key, &three, "From software").await;
+    assert_eq!(r.body["status"], "pending_approval");
+    let from_key = r.body["batch_id"].as_str().unwrap().to_string();
+    assert_eq!(
+        app.balance(&company.id, Channel::Sms).await,
+        100 - 2 - 3 - 3 - 3
+    );
+    assert_eq!(
+        worker::run_once(&app.state, Channel::Sms).await.unwrap(),
+        5,
+        "held ones wait"
+    );
+    assert_eq!(worker::run_once(&app.state, Channel::Sms).await.unwrap(), 0);
+
+    let pending = app
+        .public("GET", "/v1/approvals", Some(&sender), None)
+        .await;
+    assert_eq!(pending.body.as_array().unwrap().len(), 2);
+    assert_eq!(pending.body[0]["body"], "Big sale!");
+    assert!(pending.body[0]["submitted_by_email"].is_string());
+    assert_eq!(
+        app.count("SELECT COUNT(*) FROM notifications WHERE kind = 'approval_needed'")
+            .await,
+        2
+    );
+
+    // Senders can't approve.
+    let approve = |id: &str| format!("/v1/batches/{id}/approve");
+    let r = app
+        .public("POST", &approve(&held), Some(&sender), None)
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = app
+        .public("POST", &approve(&held), Some(&admin), None)
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["messages"], 3);
+    let r = app
+        .public("POST", &approve(&held), Some(&admin), None)
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "only once");
+    assert_eq!(worker::run_once(&app.state, Channel::Sms).await.unwrap(), 3);
+    let status = app
+        .public("GET", &format!("/v1/batches/{held}"), Some(&sender), None)
+        .await;
+    assert_eq!(
+        (
+            status.body["approval_status"].clone(),
+            status.body["sent"].clone()
+        ),
+        (json!("approved"), json!(3))
+    );
+
+    // Rejecting needs a reason, cancels and refunds.
+    let reject = format!("/v1/batches/{from_key}/reject");
+    let r = app
+        .public("POST", &reject, Some(&company.owner), Some(json!({})))
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = app
+        .public(
+            "POST",
+            &reject,
+            Some(&company.owner),
+            Some(json!({ "reason": "Wrong price" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["credits_refunded"], 3);
+    assert_eq!(
+        app.balance(&company.id, Channel::Sms).await,
+        100 - 2 - 3 - 3
+    );
+    let status = app
+        .public(
+            "GET",
+            &format!("/v1/batches/{from_key}"),
+            Some(&sender),
+            None,
+        )
+        .await;
+    assert_eq!(status.body["review_note"], "Wrong price");
+    assert_eq!(status.body["cancelled"], 3);
+
+    // Nobody approves their own send (e.g. one scheduled while they were
+    // still a sender): pretend the admin submitted this one.
+    let r = app.send_sms(&sender, &three, "Third").await;
+    let third = r.body["batch_id"].as_str().unwrap().to_string();
+    let admin_id: Uuid = sqlx::query_scalar("SELECT id FROM client_users WHERE role = 'admin'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE batches SET submitted_by_user = $2 WHERE id = $1::uuid")
+        .bind(&third)
+        .bind(admin_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let r = app
+        .public("POST", &approve(&third), Some(&admin), None)
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+
+    // The submitter may withdraw it; untouched ones expire after 7 days.
+    let r = app
+        .public(
+            "POST",
+            &format!("/v1/batches/{third}/cancel"),
+            Some(&sender),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let status = app
+        .public("GET", &format!("/v1/batches/{third}"), Some(&sender), None)
+        .await;
+    assert_eq!(status.body["approval_status"], "cancelled");
+    let r = app.send_sms(&sender, &three, "Forgotten").await;
+    let forgotten = r.body["batch_id"].as_str().unwrap().to_string();
+    sqlx::query("UPDATE batches SET created_at = now() - interval '8 days' WHERE id = $1::uuid")
+        .bind(&forgotten)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        routes::approvals::expire_pending(&app.state).await.unwrap(),
+        1
+    );
+    let status = app
+        .public(
+            "GET",
+            &format!("/v1/batches/{forgotten}"),
+            Some(&sender),
+            None,
+        )
+        .await;
+    assert_eq!(status.body["approval_status"], "rejected");
+    assert_eq!(status.body["cancelled"], 3);
+
+    // Turned off: everything goes straight out again.
+    app.public(
+        "PUT",
+        "/v1/account/approval-rule",
+        Some(&company.owner),
+        Some(json!({ "threshold": null })),
+    )
+    .await;
+    assert_eq!(
+        app.send_sms(&sender, &three, "again").await.body["status"],
+        "queued"
     );
 }

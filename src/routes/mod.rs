@@ -11,6 +11,7 @@
 mod account;
 mod admin;
 mod api_keys;
+pub mod approvals;
 mod contacts;
 mod delivery;
 mod email_domains;
@@ -79,6 +80,13 @@ pub fn public_router(state: AppState) -> Router {
         // ---- Account ----
         .route("/v1/account", get(account::get_account))
         .route("/v1/account/alerts", put(account::update_alert_settings))
+        .route(
+            "/v1/account/approval-rule",
+            get(approvals::get_rule).put(approvals::set_rule),
+        )
+        .route("/v1/approvals", get(approvals::list_pending))
+        .route("/v1/batches/{id}/approve", post(approvals::approve))
+        .route("/v1/batches/{id}/reject", post(approvals::reject))
         .route("/v1/account/transactions", get(account::list_transactions))
         .route(
             "/v1/account/notifications",

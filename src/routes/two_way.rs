@@ -236,6 +236,7 @@ pub async fn receive(
                 messages: vec![NewMessage::plain(from_number.clone(), sms_segments(&reply))],
                 body: reply,
                 body_html: None,
+                hold: None,
             };
             if let Err(err) = sending::queue_batch(state, client_id, None, batch).await {
                 tracing::warn!("auto-reply for inbound {inbound_id} not sent: {err:?}");

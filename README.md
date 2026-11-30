@@ -536,6 +536,17 @@ dedicated number, or a shared shortcode where it has a keyword (people then answ
 charged like ordinary SMS. One survey per person per company at a time; 3 days without an
 answer = abandoned. Finished sessions send a `flow.completed` webhook with the answers.
 
+## 6i. Campaign approval (maker-checker)
+
+`PUT /v1/account/approval-rule {"threshold": 1000}` (owners/admins; `null` = off). Sends to
+at least that many recipients from people who can't approve (senders, developers) or from
+API keys are charged and queued but **held**: `"status": "pending_approval"`. Owners and
+admins (`campaigns:approve`) see them in `GET /v1/approvals` (and a notification), then
+`POST /v1/batches/{id}/approve` (never their own send) or `POST /v1/batches/{id}/reject
+{"reason": "..."}` (cancelled and refunded). Approvers' own sends go straight out.
+Scheduled sends follow the same rule, judged by who scheduled them. The submitter can
+withdraw a held send with `/cancel`; undecided ones are rejected after 7 days.
+
 ## 7. Selling credits with M-Pesa
 
 Companies buy credits themselves (`POST /v1/topups/mpesa`): they get the M-Pesa PIN

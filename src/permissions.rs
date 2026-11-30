@@ -208,10 +208,13 @@ pub enum ClientPermission {
     /// Build USSD menus and surveys, and choose which menu a USSD code runs.
     #[serde(rename = "flows:manage")]
     FlowsManage,
+    /// Approve or reject sends held for approval, and set the approval rule.
+    #[serde(rename = "campaigns:approve")]
+    CampaignsApprove,
 }
 
 impl ClientPermission {
-    pub const ALL: [ClientPermission; 18] = [
+    pub const ALL: [ClientPermission; 19] = [
         ClientPermission::AccountRead,
         ClientPermission::AccountSettingsUpdate,
         ClientPermission::TransactionsRead,
@@ -230,6 +233,7 @@ impl ClientPermission {
         ClientPermission::DomainsManage,
         ClientPermission::WhatsappSend,
         ClientPermission::FlowsManage,
+        ClientPermission::CampaignsApprove,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -252,6 +256,7 @@ impl ClientPermission {
             ClientPermission::DomainsManage => "domains:manage",
             ClientPermission::WhatsappSend => "whatsapp:send",
             ClientPermission::FlowsManage => "flows:manage",
+            ClientPermission::CampaignsApprove => "campaigns:approve",
         }
     }
 
@@ -286,7 +291,9 @@ impl ClientPermission {
             // Applications carry the company's legal documents: people only.
             | ClientPermission::SenderIdsManage
             // A leaked key must not be able to point a domain at someone else.
-            | ClientPermission::DomainsManage => false,
+            | ClientPermission::DomainsManage
+            // Approval exists so a PERSON checks what goes out.
+            | ClientPermission::CampaignsApprove => false,
         }
     }
 }
@@ -314,6 +321,7 @@ impl ClientRole {
             P::DomainsManage => matches!(self, Owner | Admin | Developer),
             P::WhatsappSend => matches!(self, Owner | Admin | Developer | Sender),
             P::FlowsManage => matches!(self, Owner | Admin | Developer | Sender),
+            P::CampaignsApprove => matches!(self, Owner | Admin),
         }
     }
 
@@ -400,6 +408,7 @@ pub mod perm {
         UsersManage, ApiKeysManage, SmsSend, EmailSend, BatchesRead,
         TopUpsCreate, StatsRead, ContactsManage, TemplatesManage, WebhooksManage,
         SenderIdsManage, DomainsManage, WhatsappSend, FlowsManage,
+        CampaignsApprove,
     );
 }
 

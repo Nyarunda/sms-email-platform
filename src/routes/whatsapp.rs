@@ -341,7 +341,7 @@ pub async fn send(
         })
         .collect::<Result<Vec<_>, AppError>>()?;
 
-    let batch = NewBatch {
+    let mut batch = NewBatch {
         channel: Channel::Whatsapp,
         sender_id: None,
         from_address: None,
@@ -352,7 +352,9 @@ pub async fn send(
         body: render(&body, &req.params),
         body_html: None,
         messages,
+        hold: None,
     };
+    batch.hold = super::approvals::hold_for(&state, &client, batch.messages.len()).await?;
     let key = super::idempotency_key(&headers)?;
     let response = sending::queue_batch(&state, client.client_id, key, batch).await?;
     Ok((StatusCode::ACCEPTED, Json(response)))
