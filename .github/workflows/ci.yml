@@ -8,6 +8,7 @@
 #   test     all unit tests + every API endpoint test, on PostgreSQL 16
 #   audit    no dependency has a known security advisory (RustSec database)
 #   release  the optimised production binary builds
+#   frontend Vue apps type-check, pass their tests and build (frontend/)
 
 name: CI
 
@@ -116,3 +117,29 @@ jobs:
         with:
           workspaces: backend -> target
       - run: cargo build --release --locked
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Until package-lock.json is committed, install from package.json and
+      # publish the resulting lock file so it can be committed.
+      - name: Install
+        run: |
+          if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: package-lock
+          path: frontend/package-lock.json
+          if-no-files-found: ignore
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
