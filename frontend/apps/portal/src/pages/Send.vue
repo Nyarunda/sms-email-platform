@@ -173,7 +173,7 @@ async function submit() {
               >
                 <Checkbox
                   :model-value="form.groupIds.includes(group.id)"
-                  @update:model-value="(on: boolean) => (form.groupIds = on ? [...form.groupIds, group.id] : form.groupIds.filter((g) => g !== group.id))"
+                  @update:model-value="(on: boolean | undefined) => (form.groupIds = on ? [...form.groupIds, group.id] : form.groupIds.filter((g) => g !== group.id))"
                 />
                 <span class="flex-1">{{ group.name }}</span>
                 <span class="text-muted-foreground tabular-nums">{{ formatNumber(group.members) }}</span>

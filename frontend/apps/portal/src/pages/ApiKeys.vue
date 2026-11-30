@@ -94,7 +94,7 @@ function close() {
         <label v-for="scope in scopes" :key="scope.value" class="flex items-center gap-2 text-sm">
           <Checkbox
             :model-value="chosen.includes(scope.value)"
-            @update:model-value="(on: boolean) => (chosen = on ? [...chosen, scope.value] : chosen.filter((s) => s !== scope.value))"
+            @update:model-value="(on: boolean | undefined) => (chosen = on ? [...chosen, scope.value] : chosen.filter((s) => s !== scope.value))"
           />
           {{ scope.label }}
         </label>

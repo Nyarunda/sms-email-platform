@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AppShell, DropdownMenuItem, type NavGroup } from '@stemic/ui'
+import { AppShell, DropdownMenuItem, type NavGroup, type NavItem } from '@stemic/ui'
 import {
   FileText,
   KeyRound,
@@ -21,7 +21,8 @@ import { useSession } from '../stores/session'
 const session = useSession()
 const router = useRouter()
 
-const all: (NavGroup & { items: (NavGroup['items'][number] & { permission?: string })[] })[] = [
+type PortalItem = NavItem & { permission?: string }
+const all: { label?: string; items: PortalItem[] }[] = [
   { items: [{ title: 'Dashboard', to: '/', icon: LayoutDashboard }] },
   {
     label: 'Messaging',
