@@ -25,7 +25,7 @@ use tracing_subscriber::EnvFilter;
 use sms_email_platform::config::Config;
 use sms_email_platform::models::Channel;
 use sms_email_platform::routes::topups;
-use sms_email_platform::{alerts, routes, security, worker, AppState};
+use sms_email_platform::{alerts, routes, scheduler, security, webhooks, worker, AppState};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -92,6 +92,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.clone(),
         stop_rx.clone(),
     )));
+    background.push(tokio::spawn(scheduler::run(state.clone(), stop_rx.clone())));
+    background.push(tokio::spawn(webhooks::run(state.clone(), stop_rx.clone())));
 
     // ---- 4. Web servers -----------------------------------------------------
     let public_listener = TcpListener::bind(&state.config.bind_address).await?;

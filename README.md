@@ -59,7 +59,7 @@ Read them in this order:
 
 | File | What it does |
 |---|---|
-| `migrations/0001_init.sql`, `0002_roles_and_permissions.sql` | The database tables. Start here: the data explains the whole app. |
+| `migrations/0001_init.sql` … `0006_growth_features.sql` | The database tables. Start here: the data explains the whole app. |
 | `src/main.rs` | Starts everything: database, workers, both web servers, graceful shutdown. |
 | `src/lib.rs` | The shared `AppState`; lists every module. |
 | `src/config.rs` | Reads settings from environment variables. |
@@ -76,7 +76,16 @@ Read them in this order:
 | `src/sms_segments.rs` | How many credits an SMS costs (long messages and emoji cost more). |
 | `src/validation.rs` | Checking phone numbers and emails before spending money. |
 | `src/routes/mod.rs` | The list of every URL, for both the public and the admin server. |
-| `src/routes/messages.rs` | `POST /v1/sms`, `POST /v1/email`, batch status. |
+| `src/sending.rs` | **The sending core**: turns a request into priced, personalised messages and queues them (shared by every way of sending). |
+| `src/templating.rs` | `{{placeholder|fallback}}` templates, with HTML and subject-line safety. |
+| `src/scheduler.rs` | Runs scheduled and recurring sends. |
+| `src/webhooks.rs` | Signed webhooks to customers' servers: queue, retries, SSRF protection. |
+| `src/routes/messages.rs` | `POST /v1/sms`, `POST /v1/email`, batch status, cancel/retry, message search and CSV export. |
+| `src/routes/send.rs` | `POST /v1/send` (groups, templates, scheduling) and managing schedules. |
+| `src/routes/contacts.rs`, `templates.rs` | The address book (contacts, groups, import) and templates. |
+| `src/routes/stats.rs` | Dashboards for companies and for staff. |
+| `src/routes/delivery.rs` | Delivery reports from Africa's Talking and Amazon SES; the suppression list. |
+| `src/routes/webhooks.rs` | Customers managing their webhook endpoints. |
 | `src/routes/users.rs`, `api_keys.rs`, `account.rs` | Company login, team, API keys, balances and statements. |
 | `src/routes/staff.rs`, `admin.rs` | Staff login and 2FA, staff management, companies, manual top-ups, audit log. |
 | `src/routes/topups.rs` | Buying credits with M-Pesa, the callback, the reconciler, and staff review. |
@@ -249,10 +258,30 @@ curl -s localhost:8080/v1/account/transactions -H "Authorization: Bearer USER"  
 | GET | `/v1/account/notifications` | Alerts (`notifications:read`) |
 | POST | `/v1/sms` | Send SMS to 1–10,000 numbers (`sms:send`) |
 | POST | `/v1/email` | Send email to 1–10,000 addresses: `body` (text) plus optional `html` (`email:send`) |
-| GET | `/v1/batches/{id}` | Progress and failures (`batches:read`) |
+| POST | `/v1/send` | Send to numbers and/or **groups**, with a **template** or text, **personalised** per recipient; now, at `send_at`, or `repeat` daily/weekly (`sms:send` / `email:send`) |
+| GET | `/v1/batches/{id}` | Progress, failures and delivery counts (`batches:read`) |
+| POST | `/v1/batches/{id}/cancel` | Stop messages not yet sent; refunds them (send permission) |
+| POST | `/v1/batches/{id}/retry-failed` | Re-send the failed ones; charges again (send permission) |
+| GET | `/v1/messages` | Search messages: `batch_id`, `status`, `channel`, `recipient`, `days`, paging (`batches:read`) |
+| GET | `/v1/messages/export` | Same search as a CSV file for Excel (`batches:read`) |
+| GET | `/v1/schedules`, `/v1/schedules/{id}` | Scheduled sends (`batches:read`) |
+| POST | `/v1/schedules/{id}/pause`, `/resume` · DELETE `/v1/schedules/{id}` | Pause, resume, cancel (send permission) |
+| GET / POST | `/v1/contacts` | Search (`search`, `group_id`, `opted_out`) / add a contact (`contacts:manage`) |
+| POST | `/v1/contacts/import` | Add or update up to 10,000 contacts, optionally into a group (`contacts:manage`) |
+| GET / PATCH / DELETE | `/v1/contacts/{id}` | One contact; PATCH `{"opted_out": true}` to stop messaging them (`contacts:manage`) |
+| GET / POST | `/v1/groups` · PATCH / DELETE `/v1/groups/{id}` | Groups with member counts (`contacts:manage`) |
+| POST / DELETE | `/v1/groups/{id}/members` | Add / remove `contact_ids` (`contacts:manage`) |
+| GET / POST | `/v1/templates` · GET / PATCH / DELETE `/v1/templates/{id}` | Templates (`templates:manage`) |
+| POST | `/v1/templates/{id}/preview` | Exact text and price for a contact or sample values (`templates:manage`) |
+| GET | `/v1/stats/summary` | Sent, failed, delivered, delivery rate, credits spent/bought, per channel (`stats:read`) |
+| GET | `/v1/stats/daily` | One row per day for charts; `tz` default Africa/Nairobi (`stats:read`) |
+| GET / POST | `/v1/webhooks` · DELETE `/v1/webhooks/{id}` | Where we POST message events; the signing secret is shown once (`webhooks:manage`, people only) |
+| POST | `/v1/webhooks/{id}/test` · GET `/v1/webhooks/{id}/deliveries` | Send a test event / see recent attempts (`webhooks:manage`) |
 | POST / GET | `/v1/topups/mpesa` | Buy credits with M-Pesa / list payments (`topups:create`) |
 | GET | `/v1/topups/mpesa/{id}` | One payment's status (`topups:create`) |
 | POST | `/webhooks/mpesa/{secret}` | Called by Safaricom only |
+| POST | `/webhooks/africastalking/{secret}` | Africa's Talking delivery reports (`DELIVERY_WEBHOOK_SECRET`) |
+| POST | `/webhooks/ses/{secret}` | Amazon SES events via SNS (`DELIVERY_WEBHOOK_SECRET`) |
 
 **Admin API (port 8081, private)**
 
@@ -265,6 +294,8 @@ curl -s localhost:8080/v1/account/transactions -H "Authorization: Bearer USER"  
 | PATCH | `/admin/staff/{id}` | Owner, sub-admin (only below own rank) |
 | PUT / DELETE | `/admin/staff/{staff_id}/clients/{client_id}` | Owner, sub-admin: assign account managers |
 | GET | `/admin/audit-log` | Owner, sub-admin |
+| GET | `/admin/stats/overview` | Owner, sub-admin: revenue, traffic, queue health, M-Pesa, top companies |
+| GET | `/admin/suppressions` · DELETE `/admin/suppressions/{channel}/{recipient}` | Owner, sub-admin: the do-not-send list |
 | GET / POST | `/admin/clients` | View: all staff (account managers: assigned only). Create: owner, sub-admin |
 | GET / PATCH | `/admin/clients/{id}` | View: all staff (scoped). Suspend/edit, set `send_rate_per_second`: owner, sub-admin |
 | POST | `/admin/clients/{id}/topups` | Owner, sub-admin |
@@ -298,6 +329,60 @@ AWS grants production access.
 
 **Anything else:** `SMS_PROVIDER=http` / `EMAIL_PROVIDER=http`, then adapt the fields
 marked **`ADAPT THIS`** in `src/providers.rs`.
+
+**Delivery reports** ("did it arrive?"). Set `DELIVERY_WEBHOOK_SECRET` to a long random
+value (`openssl rand -hex 24`), then:
+- *Africa's Talking:* in the dashboard, set the SMS delivery reports callback URL to
+  `https://<your api>/webhooks/africastalking/<secret>`.
+- *Amazon SES:* add an event destination to your configuration set (`SES_CONFIGURATION_SET`)
+  that publishes Bounce, Complaint and Delivery events to an SNS topic, subscribe
+  `https://<your api>/webhooks/ses/<secret>` to it over HTTPS, and set `SES_SNS_TOPIC_ARN`.
+  The subscription is confirmed automatically.
+
+A **hard bounce** or **spam complaint** puts the address on the platform-wide
+suppression list: no company can email it again (the address is skipped and not
+charged). This protects the SES reputation every customer shares. Staff can lift an
+entry at `DELETE /admin/suppressions/email/<address>`.
+
+## 6b. Contacts, templates, personalised and scheduled sends
+
+```bash
+# A group, contacts imported straight into it, and a template
+curl -s -X POST localhost:8080/v1/groups -H "Authorization: Bearer USER" -H "Content-Type: application/json" \
+  -d '{"name":"Form 2 parents"}'                                  # -> id = GROUP
+curl -s -X POST localhost:8080/v1/contacts/import -H "Authorization: Bearer USER" -H "Content-Type: application/json" \
+  -d '{"group_id":"GROUP","contacts":[{"name":"Wanjiku Kamau","phone":"+254712345678","attributes":{"balance":"4,500"}}]}'
+curl -s -X POST localhost:8080/v1/templates -H "Authorization: Bearer USER" -H "Content-Type: application/json" \
+  -d '{"name":"Fees","channel":"sms","body":"Hi {{first_name|Parent}}, fees balance is KES {{balance|0}}."}'   # -> TEMPLATE
+
+# Send it every Monday at 08:00 Nairobi time
+curl -s -X POST localhost:8080/v1/send -H "Authorization: Bearer USER" -H "Content-Type: application/json" \
+  -d '{"channel":"sms","group_ids":["GROUP"],"template_id":"TEMPLATE",
+       "send_at":"2026-12-07T08:00:00+03:00","repeat":"weekly","name":"Monday fees"}'
+```
+
+- **Placeholders:** `{{key}}` or `{{key|fallback}}`. Values come from the contact
+  (`name`, `first_name`, `phone`, `email`, any `attributes` key), then from
+  `"variables"` in the request, then the fallback. In HTML emails values are escaped;
+  in subjects line breaks are removed.
+- **Pricing:** each personalised SMS is priced on its own final text.
+- **Opted-out contacts** are left out of group sends, and direct sends to them are skipped.
+- **Schedules** are checked when created but charged when they run. Groups are re-read
+  every run. No credits: that run is skipped and you get a notification. If the
+  person or key that created a schedule loses access, it pauses.
+
+## 6c. Webhooks to your own system
+
+`POST /v1/webhooks` with `{"url":"https://you.example/stemic","events":["message.delivered","message.failed"]}`
+(events: `message.sent`, `message.failed`, `message.delivered`, `message.undelivered`,
+`message.bounced`, `message.complained`). Store the `secret` it returns; it's shown once.
+
+Every request carries `Stemic-Event`, `Stemic-Delivery` (same on retries, use it to ignore
+duplicates) and `Stemic-Signature: t=<unix time>,v1=<hex>`. To check it, compute
+HMAC-SHA256 of `"<t>.<raw body>"` with your secret and compare with `v1`; reject if `t`
+is more than 5 minutes old. Non-2xx answers are retried for about 8 hours. URLs must be
+public HTTPS addresses (private and cloud-metadata addresses are refused, and redirects
+are not followed).
 
 ## 7. Selling credits with M-Pesa
 
@@ -398,12 +483,11 @@ offers a duplicate-prevention key, so this window can be shrunk but not removed.
 ## 9. Ideas to practise on (good first tasks)
 
 1. Add `GET /v1/batches` to list a client's recent batches.
-2. Add a **delivery report webhook** endpoint so providers can tell you when an SMS reached the phone.
-3. Add **personalised messages**: `"Hi {name}"` with a name per recipient.
-4. Add **scheduled sending**: a `send_at` time (hint: set `next_attempt_at`).
-5. Add **packages** (e.g. "1,000 SMS for KES 700") in a new table and migration file.
-6. Add an **opt-out list**: never send to numbers that replied STOP.
-7. Show the staff 2FA `otpauth_uri` as a **QR code** in an admin web page.
+2. Add **packages** (e.g. "1,000 SMS for KES 700") in a new table and migration file.
+3. Turn incoming "STOP" SMS replies into contact opt-outs.
+4. Add a `message.queued` webhook event.
+5. Show the staff 2FA `otpauth_uri` as a **QR code** in an admin web page.
+6. Add CSV upload to `POST /v1/contacts/import`.
 
 ---
 

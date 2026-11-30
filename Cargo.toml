@@ -23,7 +23,7 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 # Dates and times. (Replaced chrono, which is unmaintained: RUSTSEC-2026-0543.)
 # Our own Timestamp type (src/timestamp.rs) keeps API timestamps in RFC 3339.
-time = { version = "0.3", features = ["formatting"] }
+time = { version = "0.3", features = ["formatting", "parsing"] }
 # HTTP client: used to call the real SMS / email provider APIs.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 # Helpers for running many async tasks at once (bulk sending).

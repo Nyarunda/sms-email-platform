@@ -75,6 +75,13 @@ pub struct Config {
     /// What to do with a message whose worker stopped mid-send:
     /// "resend" (at-least-once: may duplicate) or "mark_unknown" (never duplicates).
     pub lease_expiry_policy: String,
+    /// Secret in the delivery-report URLs (/webhooks/africastalking/<secret>,
+    /// /webhooks/ses/<secret>). Empty = delivery reports switched off.
+    pub delivery_webhook_secret: String,
+    /// Only SNS messages from this topic are accepted (recommended).
+    pub ses_sns_topic_arn: Option<String>,
+    /// Let customer webhooks call private/loopback addresses. LOCAL TESTING ONLY.
+    pub webhook_allow_private_urls: bool,
 
     // ---- Throughput ----
     pub workers_per_channel: usize,
@@ -147,6 +154,11 @@ impl Config {
             callback_log_retention_days: number("CALLBACK_LOG_RETENTION_DAYS", 90)?,
             client_send_rate: number("CLIENT_SEND_RATE", 1000)?,
             lease_expiry_policy: optional("LEASE_EXPIRY_POLICY", "resend"),
+            delivery_webhook_secret: optional("DELIVERY_WEBHOOK_SECRET", ""),
+            ses_sns_topic_arn: std::env::var("SES_SNS_TOPIC_ARN")
+                .ok()
+                .filter(|v| !v.is_empty()),
+            webhook_allow_private_urls: optional("WEBHOOK_ALLOW_PRIVATE_URLS", "false") == "true",
 
             workers_per_channel: number("WORKERS_PER_CHANNEL", 2)?,
             claim_batch_size: number("CLAIM_BATCH_SIZE", 500)?,
@@ -200,6 +212,9 @@ impl Config {
         if !(1..=3650).contains(&self.callback_log_retention_days) {
             return Err("CALLBACK_LOG_RETENTION_DAYS must be between 1 and 3650".into());
         }
+        if !self.delivery_webhook_secret.is_empty() && self.delivery_webhook_secret.len() < 32 {
+            return Err("DELIVERY_WEBHOOK_SECRET must be at least 32 characters (or empty to switch delivery reports off)".into());
+        }
 
         // In production, refuse settings that are only safe on a laptop.
         match self.app_env.as_str() {
@@ -226,6 +241,11 @@ impl Config {
                 }
                 if !self.require_staff_2fa {
                     return Err("APP_ENV=production requires REQUIRE_STAFF_2FA=true".into());
+                }
+                if self.webhook_allow_private_urls {
+                    return Err(
+                        "APP_ENV=production can't use WEBHOOK_ALLOW_PRIVATE_URLS=true".into(),
+                    );
                 }
             }
             other => {
@@ -347,6 +367,10 @@ impl Config {
             // So high it never delays anything in tests (fairness has its own test).
             client_send_rate: 1_000_000,
             lease_expiry_policy: "resend".into(),
+            delivery_webhook_secret: "test-delivery-secret-0123456789abcdef".into(),
+            ses_sns_topic_arn: Some("arn:aws:sns:eu-west-1:123456789012:ses-events".into()),
+            // Tests run a webhook receiver on 127.0.0.1.
+            webhook_allow_private_urls: true,
             workers_per_channel: 1,
             claim_batch_size: 500,
             sms_concurrency: 10,
@@ -431,7 +455,21 @@ mod tests {
         assert!(config.validate().unwrap_err().contains("REQUIRE_STAFF_2FA"));
 
         config.require_staff_2fa = true;
+        assert!(config
+            .validate()
+            .unwrap_err()
+            .contains("WEBHOOK_ALLOW_PRIVATE_URLS"));
+
+        config.webhook_allow_private_urls = false;
         assert!(config.validate().is_ok());
+
+        config.delivery_webhook_secret = "too-short".into();
+        assert!(config
+            .validate()
+            .unwrap_err()
+            .contains("DELIVERY_WEBHOOK_SECRET"));
+        config.delivery_webhook_secret = String::new();
+        assert!(config.validate().is_ok(), "empty = delivery reports off");
 
         config.secrets_encryption_key = "not-a-key".into();
         assert!(config.validate().is_err());

@@ -21,12 +21,16 @@ pub mod passwords;
 pub mod permissions;
 pub mod providers;
 pub mod routes;
+pub mod scheduler;
 pub mod secrets;
 pub mod security;
+pub mod sending;
 pub mod sms_segments;
+pub mod templating;
 pub mod timestamp;
 pub mod totp;
 pub mod validation;
+pub mod webhooks;
 pub mod worker;
 
 use std::sync::Arc;
@@ -60,6 +64,8 @@ pub struct AppState {
     /// on this server). See pacer.rs.
     pub sms_pacer: Arc<Pacer>,
     pub email_pacer: Arc<Pacer>,
+    /// HTTP client for customer webhooks: no redirects, public addresses only.
+    pub webhook_http: reqwest::Client,
 }
 
 impl AppState {
@@ -100,6 +106,7 @@ impl AppState {
             email: Arc::new(email),
             sms_pacer: Arc::new(Pacer::new(config.sms_rate_per_second)),
             email_pacer: Arc::new(Pacer::new(config.email_rate_per_second)),
+            webhook_http: crate::webhooks::http_client(config.webhook_allow_private_urls),
             config: Arc::new(config),
         }
     }

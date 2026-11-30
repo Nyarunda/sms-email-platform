@@ -28,6 +28,13 @@ impl Timestamp {
         Timestamp(OffsetDateTime::now_utc())
     }
 
+    /// Reads RFC 3339 text like "2026-12-01T08:00:00+03:00". `None` if invalid.
+    pub fn parse_rfc3339(text: &str) -> Option<Self> {
+        OffsetDateTime::parse(text.trim(), &Rfc3339)
+            .ok()
+            .map(Timestamp)
+    }
+
     /// RFC 3339 text, e.g. "2026-11-29T18:19:00.123456Z".
     pub fn to_rfc3339(&self) -> String {
         self.0
@@ -64,6 +71,11 @@ mod tests {
             Timestamp(nairobi).to_rfc3339(),
             "2026-11-29T18:19:00.123456Z"
         );
+
+        // And reads back, whatever the offset.
+        let parsed = Timestamp::parse_rfc3339("2026-11-29T21:19:00.123456+03:00").unwrap();
+        assert_eq!(parsed, t);
+        assert_eq!(Timestamp::parse_rfc3339("29/11/2026"), None);
 
         // Options serialize as the string or null.
         let none: Option<Timestamp> = None;
