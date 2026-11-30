@@ -93,6 +93,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         stop_rx.clone(),
     )));
     background.push(tokio::spawn(scheduler::run(state.clone(), stop_rx.clone())));
+    background.push(tokio::spawn(
+        sms_email_platform::routes::payments::run_reconciler(state.clone(), stop_rx.clone()),
+    ));
     background.push(tokio::spawn(webhooks::run(state.clone(), stop_rx.clone())));
 
     // ---- 4. Web servers -----------------------------------------------------

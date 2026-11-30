@@ -102,6 +102,47 @@ pub async fn quote(
     })
 }
 
+/// The other direction, for Paybill: someone paid `amount_kes`; how many
+/// credits does that buy? Uses the same rules, choosing the best tier the
+/// amount reaches. Rounds credits DOWN (we never give more than was paid for).
+pub fn credits_for_amount_with(
+    negotiated: Option<i64>,
+    tiers: &[(i64, i32)],
+    default: i64,
+    amount_kes: i64,
+) -> (i64, i64, &'static str) {
+    let cents = amount_kes * 100;
+    if let Some(price) = negotiated {
+        return (cents / price, price, "negotiated");
+    }
+    let mut by_size: Vec<(i64, i64)> = tiers.iter().map(|(m, p)| (*m, i64::from(*p))).collect();
+    by_size.sort_by_key(|(min, _)| std::cmp::Reverse(*min));
+    for (min, price) in by_size {
+        let credits = cents / price;
+        if credits >= min {
+            return (credits, price, "tier");
+        }
+    }
+    (cents / default, default, "default")
+}
+
+pub async fn credits_for_amount(
+    db: &PgPool,
+    config: &Config,
+    client_id: Uuid,
+    channel: Channel,
+    amount_kes: i64,
+) -> Result<(i64, i64, &'static str), sqlx::Error> {
+    let negotiated = negotiated(db, client_id, channel).await?;
+    let tiers = tiers(db, channel).await?;
+    Ok(credits_for_amount_with(
+        negotiated,
+        &tiers,
+        default_price(config, channel),
+        amount_kes,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,5 +165,35 @@ mod tests {
         // Tiers starting above the purchase don't apply.
         assert_eq!(tier_price(&[(1000, 50)], 999), None);
         assert_eq!(tier_price(&[], 5), None);
+    }
+
+    #[test]
+    fn paybill_amounts_buy_the_best_tier_they_reach() {
+        let tiers = [(1, 60), (50_001, 40)];
+        // KES 600 at 60 cents = 1,000 credits.
+        assert_eq!(
+            credits_for_amount_with(None, &tiers, 80, 600),
+            (1000, 60, "tier")
+        );
+        // KES 20,000 at 40 cents = 50,000 credits: not quite tier 2, so 60 cents.
+        assert_eq!(credits_for_amount_with(None, &tiers, 80, 20_000).1, 60);
+        // KES 20,001 at 40 cents = 50,002 credits: reaches tier 2.
+        assert_eq!(
+            credits_for_amount_with(None, &tiers, 80, 20_001),
+            (50_002, 40, "tier")
+        );
+        // Negotiated beats tiers; no tiers = default; credits round down.
+        assert_eq!(
+            credits_for_amount_with(Some(30), &tiers, 80, 100),
+            (333, 30, "negotiated")
+        );
+        assert_eq!(
+            credits_for_amount_with(None, &[], 80, 1),
+            (1, 80, "default")
+        );
+        assert_eq!(
+            credits_for_amount_with(None, &[(10, 60)], 80, 1),
+            (1, 80, "default")
+        );
     }
 }

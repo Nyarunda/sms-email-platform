@@ -6173,3 +6173,397 @@ async fn volume_tiers_and_negotiated_prices(pool: PgPool) {
     let audit = app.as_owner("GET", "/admin/audit-log", None).await;
     assert!(audit.body.to_string().contains("pricing.client"));
 }
+
+// ===========================================================================
+// 25. Paybill and card/bank payments
+// ===========================================================================
+
+fn c2b(trans_id: &str, amount: &str, bill_ref: &str) -> Value {
+    json!({ "TransactionType": "Pay Bill", "TransID": trans_id, "TransTime": "20261130103000",
+            "TransAmount": amount, "BusinessShortCode": "600638", "BillRefNumber": bill_ref,
+            "MSISDN": "2547*****126", "FirstName": "Jane", "LastName": "Doe" })
+}
+
+async fn account_number(app: &TestApp, company: &Company) -> String {
+    let r = app
+        .public("GET", "/v1/account", Some(&company.owner), None)
+        .await;
+    r.body["account_number"].as_str().unwrap().to_string()
+}
+
+async fn confirm_paybill(app: &TestApp, body: Value) -> Reply {
+    app.public(
+        "POST",
+        &format!("/webhooks/mpesa-c2b/{CALLBACK_SECRET}/confirmation"),
+        None,
+        Some(body),
+    )
+    .await
+}
+
+#[sqlx::test]
+async fn paybill_payments_credit_the_right_company_once(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let account = account_number(&app, &company).await;
+    assert!(account.starts_with("ST"));
+
+    // Validation: known account numbers are accepted, unknown ones refused.
+    let validate = format!("/webhooks/mpesa-c2b/{CALLBACK_SECRET}/validation");
+    let r = app
+        .public("POST", &validate, None, Some(c2b("V1", "100", &account)))
+        .await;
+    assert_eq!(r.body["ResultCode"], "0");
+    let r = app
+        .public("POST", &validate, None, Some(c2b("V2", "100", "NOSUCH1")))
+        .await;
+    assert_eq!(r.body["ResultCode"], "C2B00012");
+
+    // KES 800 at 80 cents = 1,000 SMS credits; typed in lower case with spaces.
+    let r = confirm_paybill(
+        &app,
+        c2b(
+            "RKTQDM7W6S",
+            "800.00",
+            &format!(" {} ", account.to_lowercase()),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body["ResultCode"], 0);
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 1000);
+    // Safaricom repeats a confirmation: credited once.
+    confirm_paybill(&app, c2b("RKTQDM7W6S", "800.00", &account)).await;
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 1000);
+    // The "E" suffix buys email credits: KES 50 at 5 cents = 1,000.
+    confirm_paybill(&app, c2b("RKTQDM7W7T", "50", &format!("{account}E"))).await;
+    assert_eq!(app.balance(&company.id, Channel::Email).await, 1000);
+
+    let r = app
+        .public("GET", "/v1/topups/paybill", Some(&company.owner), None)
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["account_numbers"]["email"], format!("{account}E"));
+    assert_eq!(r.body["recent"].as_array().unwrap().len(), 2);
+    let notes = app
+        .public(
+            "GET",
+            "/v1/account/notifications",
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert!(notes.body.to_string().contains("RKTQDM7W6S"));
+
+    // A wrong secret looks like any unknown URL.
+    let r = app
+        .public(
+            "POST",
+            "/webhooks/mpesa-c2b/guess/confirmation",
+            None,
+            Some(c2b("X9", "800", &account)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(app.count("SELECT COUNT(*) FROM paybill_payments").await, 2);
+}
+
+#[sqlx::test]
+async fn unmatched_paybill_payments_need_two_people(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let account = account_number(&app, &company).await;
+
+    confirm_paybill(&app, c2b("TYPO000001", "800", "ST9999999")).await;
+    // Too large for a valid account: also waits for a person.
+    confirm_paybill(&app, c2b("BIG0000001", "200000", &account)).await;
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 0);
+    let list = app.as_owner("GET", "/admin/paybill", None).await;
+    assert_eq!(list.body.as_array().unwrap().len(), 2);
+    let typo = list
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["trans_id"] == "TYPO000001")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let assign = json!({ "client_id": company.id, "channel": "sms", "note": "Customer called; typo in account" });
+    let r = app
+        .as_owner(
+            "POST",
+            &format!("/admin/paybill/{typo}/assign"),
+            Some(assign),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    assert_eq!(
+        app.balance(&company.id, Channel::Sms).await,
+        0,
+        "a proposal adds nothing"
+    );
+    let approve = format!("/admin/paybill/{typo}/approve");
+    assert_eq!(
+        app.as_owner("POST", &approve, Some(json!({ "note": "me" })))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    let (_, sub_admin) = app.create_staff("sub_admin").await;
+    let r = app
+        .admin(
+            "POST",
+            &approve,
+            Some(&sub_admin),
+            Some(json!({ "note": "checked statement" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 1000);
+    assert_eq!(
+        app.admin(
+            "POST",
+            &approve,
+            Some(&sub_admin),
+            Some(json!({ "note": "again" }))
+        )
+        .await
+        .status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        app.as_owner(
+            "POST",
+            &format!("/admin/paybill/{typo}/returned"),
+            Some(json!({ "note": "x" }))
+        )
+        .await
+        .status,
+        StatusCode::CONFLICT,
+        "a credited payment can't be marked returned"
+    );
+    // Account managers can't touch payments.
+    let (_, manager) = app.create_staff("account_manager").await;
+    assert_eq!(
+        app.admin("GET", "/admin/paybill", Some(&manager), None)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+/// Owner adds a payment provider account and registers its IPN; returns
+/// (account id, IPN secret).
+async fn payment_provider(app: &TestApp, kind: &str, priority: i32) -> (String, String) {
+    let id = add_provider(
+        app,
+        json!({ "name": format!("Payments {kind}"), "channel": "payments",
+        "kind": kind, "priority": priority }),
+    )
+    .await;
+    let r = app
+        .as_owner("POST", &format!("/admin/providers/{id}/register-ipn"), None)
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let account_id: Uuid = id.parse().unwrap();
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT secret_encrypted FROM provider_accounts WHERE id = $1")
+            .bind(account_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    let secret = sms_email_platform::routing::decrypt_secret(
+        &app.state.secrets,
+        account_id,
+        stored.as_deref(),
+    )
+    .unwrap();
+    (id, secret["ipn_secret"].as_str().unwrap().to_string())
+}
+
+#[sqlx::test]
+async fn card_payments_are_checked_with_the_provider_before_crediting(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    let start = json!({ "channel": "sms", "credits": 1000, "email": "boss@acme.test" });
+    // No payment provider yet.
+    let r = app
+        .public(
+            "POST",
+            "/v1/topups/card",
+            Some(&company.owner),
+            Some(start.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    let (account, ipn_secret) = payment_provider(&app, "console", 10).await;
+    let r = app
+        .public(
+            "POST",
+            "/v1/topups/card",
+            Some(&company.owner),
+            Some(start.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    assert_eq!(r.body["amount_kes"], 800);
+    assert!(r.body["redirect_url"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://"));
+    let payment_id = r.body["payment_id"].as_str().unwrap().to_string();
+    assert_eq!(
+        app.balance(&company.id, Channel::Sms).await,
+        0,
+        "nothing until confirmed"
+    );
+
+    // A forged notification (wrong secret) is refused.
+    let ipn = |secret: &str| {
+        format!("/webhooks/pesapal/{account}/{secret}?OrderTrackingId=sim-{payment_id}&OrderMerchantReference={payment_id}&OrderNotificationType=IPNCHANGE")
+    };
+    assert_eq!(
+        app.public("GET", &ipn("forged"), None, None).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    // The real one: checked with the provider, then credited once.
+    let r = app.public("GET", &ipn(&ipn_secret), None, None).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["status"], 200);
+    assert_eq!(r.body["orderTrackingId"], format!("sim-{payment_id}"));
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 1000);
+    app.public("GET", &ipn(&ipn_secret), None, None).await;
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 1000);
+    let r = app
+        .public(
+            "GET",
+            &format!("/v1/topups/card/{payment_id}"),
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert_eq!(r.body["status"], "succeeded");
+
+    // Who may pay: people with topups:create, never API keys or senders.
+    let (_, sender) = app.add_member(&company, "sender").await;
+    assert_eq!(
+        app.public(
+            "POST",
+            "/v1/topups/card",
+            Some(&sender),
+            Some(start.clone())
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        app.public("POST", "/v1/topups/card", Some(&company.key), Some(start))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[sqlx::test]
+async fn failed_card_payments_are_closed_by_the_reconciler(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    payment_provider(&app, "fail-permanent", 10).await;
+    let r = app
+        .public(
+            "POST",
+            "/v1/topups/card",
+            Some(&company.owner),
+            Some(json!({ "channel": "sms", "credits": 1000 })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    let payment_id = r.body["payment_id"].as_str().unwrap().to_string();
+
+    use sms_email_platform::routes::payments::reconcile_card_payments;
+    assert_eq!(
+        reconcile_card_payments(&app.state).await.unwrap(),
+        0,
+        "too new to check"
+    );
+    sqlx::query("UPDATE card_payments SET created_at = now() - interval '2 minutes'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(reconcile_card_payments(&app.state).await.unwrap(), 1);
+    let r = app
+        .public(
+            "GET",
+            &format!("/v1/topups/card/{payment_id}"),
+            Some(&company.owner),
+            None,
+        )
+        .await;
+    assert_eq!(r.body["status"], "failed");
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 0);
+}
+
+#[sqlx::test]
+async fn payment_provider_accounts_are_checked(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let r = app
+        .as_owner(
+            "POST",
+            "/admin/providers",
+            Some(json!({ "name": "PesaPal", "channel": "payments",
+            "kind": "pesapal", "settings": { "environment": "sandbox" } })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.body.to_string().contains("consumer_key"));
+    let r = app
+        .as_owner(
+            "POST",
+            "/admin/providers",
+            Some(json!({ "name": "AT", "channel": "payments",
+            "kind": "africastalking" })),
+        )
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::BAD_REQUEST,
+        "AT is not a payment provider here"
+    );
+
+    let r = app
+        .as_owner(
+            "POST",
+            "/admin/providers",
+            Some(json!({ "name": "PesaPal", "channel": "payments",
+            "kind": "pesapal", "settings": { "environment": "sandbox" },
+            "secret": { "consumer_key": "ck", "consumer_secret": "cs" } })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(
+        r.body["sending_order"], 1,
+        "the first enabled payment account takes new payments"
+    );
+    assert_eq!(r.body["secret_fields"].as_array().unwrap().len(), 2);
+
+    let console = add_provider(
+        &app,
+        json!({ "name": "Test payments", "channel": "payments", "kind": "console" }),
+    )
+    .await;
+    let r = app
+        .as_owner(
+            "POST",
+            &format!("/admin/providers/{console}/test"),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["credentials_ok"], true);
+}

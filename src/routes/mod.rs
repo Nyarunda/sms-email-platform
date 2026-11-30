@@ -14,8 +14,9 @@ mod api_keys;
 mod contacts;
 mod delivery;
 mod messages;
+pub mod payments;
 mod pricing;
-mod providers;
+pub(crate) mod providers;
 mod send;
 pub mod sender_ids;
 pub mod staff;
@@ -174,6 +175,22 @@ pub fn public_router(state: AppState) -> Router {
         .route("/v1/topups/mpesa/{id}", get(topups::get_mpesa_topup))
         // Safaricom calls this; the secret in the path is checked in the handler.
         .route("/webhooks/mpesa/{secret}", post(topups::mpesa_callback))
+        // ---- Paybill and card/bank payments ----
+        .route("/v1/topups/paybill", get(payments::paybill_details))
+        .route("/v1/topups/card", post(payments::start_card_payment))
+        .route("/v1/topups/card/{id}", get(payments::get_card_payment))
+        .route(
+            "/webhooks/mpesa-c2b/{secret}/validation",
+            post(payments::c2b_validation),
+        )
+        .route(
+            "/webhooks/mpesa-c2b/{secret}/confirmation",
+            post(payments::c2b_confirmation),
+        )
+        .route(
+            "/webhooks/pesapal/{account_id}/{secret}",
+            get(payments::pesapal_ipn).post(payments::pesapal_ipn),
+        )
         // Delivery reports from providers (secret checked in the handlers).
         .route(
             "/webhooks/africastalking/{secret}",
@@ -220,6 +237,26 @@ pub fn admin_router(state: AppState) -> Router {
         .route(
             "/admin/sender-ids/{id}/networks/{network}",
             post(sender_ids::decide),
+        )
+        // ---- Paybill and card payments needing a person ----
+        .route("/admin/paybill", get(payments::list_paybill))
+        .route(
+            "/admin/paybill/register-urls",
+            post(payments::register_c2b_urls),
+        )
+        .route("/admin/paybill/{id}/assign", post(payments::assign_paybill))
+        .route(
+            "/admin/paybill/{id}/approve",
+            post(payments::approve_paybill),
+        )
+        .route(
+            "/admin/paybill/{id}/returned",
+            post(payments::mark_paybill_returned),
+        )
+        .route("/admin/card-payments", get(payments::list_card_payments))
+        .route(
+            "/admin/providers/{id}/register-ipn",
+            post(providers::register_ipn),
         )
         // ---- Prices ----
         .route("/admin/pricing", get(pricing::admin_price_list))

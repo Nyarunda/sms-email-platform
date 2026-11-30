@@ -18,6 +18,7 @@ pub mod models;
 pub mod mpesa;
 pub mod pacer;
 pub mod passwords;
+pub mod payments;
 pub mod permissions;
 pub mod pricing;
 pub mod providers;

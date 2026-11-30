@@ -170,6 +170,34 @@ impl MpesaGateway {
             MpesaGateway::Daraja(client) => client.stk_query(checkout_request_id).await,
         }
     }
+
+    /// Tells Safaricom where to send Paybill (C2B) payments: the validation
+    /// URL (may we accept this account number?) and the confirmation URL
+    /// (a payment happened). Done once per shortcode, by an owner.
+    pub async fn register_c2b_urls(
+        &self,
+        validation_url: &str,
+        confirmation_url: &str,
+    ) -> Result<String, MpesaError> {
+        match self {
+            MpesaGateway::Disabled => Err(MpesaError::rejected("M-Pesa payments are not enabled")),
+            MpesaGateway::Simulated { .. } => Ok("simulated: URLs registered".into()),
+            MpesaGateway::Daraja(client) => {
+                client
+                    .register_c2b_urls(validation_url, confirmation_url)
+                    .await
+            }
+        }
+    }
+
+    /// The Paybill number customers pay to (empty when M-Pesa is off).
+    pub fn shortcode(&self) -> &str {
+        match self {
+            MpesaGateway::Daraja(client) => &client.shortcode,
+            MpesaGateway::Simulated { .. } => "000000",
+            MpesaGateway::Disabled => "",
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -318,6 +346,44 @@ impl DarajaClient {
         }
     }
 
+    async fn register_c2b_urls(
+        &self,
+        validation_url: &str,
+        confirmation_url: &str,
+    ) -> Result<String, MpesaError> {
+        let token = self.access_token().await?;
+        let body = json!({
+            "ShortCode": self.shortcode,
+            // "Completed": if our validation URL can't be reached, Safaricom
+            // completes the payment anyway (the customer isn't left stuck),
+            // and the confirmation still reaches us.
+            "ResponseType": "Completed",
+            "ConfirmationURL": confirmation_url,
+            "ValidationURL": validation_url,
+        });
+        let response = self
+            .http
+            .post(format!("{}/mpesa/c2b/v1/registerurl", self.base_url))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| MpesaError::rejected(format!("register URLs: no reply ({e})")))?;
+        let reply: Value = response
+            .json()
+            .await
+            .map_err(|e| MpesaError::rejected(format!("register URLs: unreadable reply ({e})")))?;
+        match value_as_string(&reply["ResponseCode"]).as_deref() {
+            Some("0") | Some("00000000") => Ok(value_as_string(&reply["ResponseDescription"])
+                .unwrap_or_else(|| "registered".into())),
+            _ => Err(MpesaError::rejected(
+                value_as_string(&reply["errorMessage"])
+                    .or_else(|| value_as_string(&reply["ResponseDescription"]))
+                    .unwrap_or_else(|| "Safaricom refused the URLs".into()),
+            )),
+        }
+    }
+
     async fn stk_query(&self, checkout_request_id: &str) -> Result<StkStatus, MpesaError> {
         let token = self.access_token().await?;
         let timestamp = nairobi_timestamp();
@@ -406,6 +472,49 @@ pub fn parse_callback(body: &Value) -> Option<StkCallback> {
 }
 
 // ---------------------------------------------------------------------------
+// Paybill (C2B) payments
+// ---------------------------------------------------------------------------
+
+/// A Paybill payment as Safaricom reports it (validation and confirmation
+/// requests share this shape).
+#[derive(Debug, Clone, PartialEq)]
+pub struct C2bPayment {
+    pub trans_id: String,
+    pub trans_time: Option<String>,
+    pub amount_kes: i64,
+    /// What the customer typed as the account number.
+    pub bill_ref: String,
+    pub short_code: Option<String>,
+    pub msisdn: Option<String>,
+    pub payer_name: Option<String>,
+}
+
+/// Reads a C2B request body. None if a required field is missing.
+pub fn parse_c2b(body: &Value) -> Option<C2bPayment> {
+    let amount = match &body["TransAmount"] {
+        Value::String(s) => s.trim().parse::<f64>().ok()?,
+        Value::Number(n) => n.as_f64()?,
+        _ => return None,
+    };
+    let name = [&body["FirstName"], &body["MiddleName"], &body["LastName"]]
+        .into_iter()
+        .filter_map(value_as_string)
+        .map(|part| part.trim().to_string())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(C2bPayment {
+        trans_id: value_as_string(&body["TransID"]).filter(|t| !t.trim().is_empty())?,
+        trans_time: value_as_string(&body["TransTime"]),
+        amount_kes: amount.round() as i64,
+        bill_ref: value_as_string(&body["BillRefNumber"]).unwrap_or_default(),
+        short_code: value_as_string(&body["BusinessShortCode"]),
+        msisdn: value_as_string(&body["MSISDN"]),
+        payer_name: (!name.is_empty()).then_some(name),
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
@@ -473,6 +582,27 @@ fn value_as_i64(value: &Value) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn c2b_payments_are_read_from_strings_or_numbers() {
+        let body = serde_json::json!({
+            "TransactionType": "Pay Bill", "TransID": "RKTQDM7W6S", "TransTime": "20261130103000",
+            "TransAmount": "1000.00", "BusinessShortCode": "600638", "BillRefNumber": " st10001 ",
+            "MSISDN": "2547 ***** 126", "FirstName": "Jane", "MiddleName": "", "LastName": "Doe"
+        });
+        let payment = parse_c2b(&body).unwrap();
+        assert_eq!(payment.trans_id, "RKTQDM7W6S");
+        assert_eq!(payment.amount_kes, 1000);
+        assert_eq!(payment.bill_ref, " st10001 ");
+        assert_eq!(payment.payer_name.as_deref(), Some("Jane Doe"));
+        assert!(
+            parse_c2b(&serde_json::json!({ "TransAmount": 5 })).is_none(),
+            "no TransID"
+        );
+        let numeric =
+            serde_json::json!({ "TransID": "X1", "TransAmount": 50, "BillRefNumber": "A" });
+        assert_eq!(parse_c2b(&numeric).unwrap().amount_kes, 50);
+    }
+
     use super::*;
 
     #[test]
