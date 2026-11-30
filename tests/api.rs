@@ -43,7 +43,7 @@ use sms_email_platform::{alerts, routes, worker, AppState};
 
 const OWNER_EMAIL: &str = "owner@platform.test";
 const OWNER_PASSWORD: &str = "owner-passphrase-123";
-const ALL_KEY_SCOPES: [&str; 9] = [
+const ALL_KEY_SCOPES: [&str; 10] = [
     "account:read",
     "transactions:read",
     "notifications:read",
@@ -53,6 +53,7 @@ const ALL_KEY_SCOPES: [&str; 9] = [
     "stats:read",
     "contacts:manage",
     "templates:manage",
+    "whatsapp:send",
 ];
 
 // ---------------------------------------------------------------------------
