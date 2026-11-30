@@ -92,6 +92,11 @@ export interface BatchStatus {
   batch_id: string
   channel: Channel
   created_at: string
+  /** Sender ID or email address chosen; null means the platform default. */
+  from: string | null
+  subject: string | null
+  /** For personalised sends, the template before {{fields}} are filled. */
+  body: string
   total: number
   credits_charged: number
   approval_status: string

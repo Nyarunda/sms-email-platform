@@ -2013,6 +2013,10 @@ async fn batch_status_and_isolation_between_companies(pool: PgPool) {
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.body["total"], 2);
     assert_eq!(r.body["queued"], 2);
+    // What was sent, for the portal's message page.
+    assert_eq!(r.body["channel"], "sms");
+    assert_eq!(r.body["body"], "hi");
+    assert!(r.body["subject"].is_null());
 
     assert_eq!(
         app.public("GET", &url, Some(&b.key), None).await.status,

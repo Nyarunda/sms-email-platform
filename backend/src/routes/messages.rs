@@ -158,6 +158,19 @@ pub async fn send_email(
 // GET /v1/batches/{id} — progress of a send
 // ---------------------------------------------------------------------------
 
+/// channel, total, credits, created, approval status, review note, from, subject, body
+type BatchRow = (
+    String,
+    i32,
+    i64,
+    Timestamp,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+);
+
 pub async fn batch_status(
     client: Member<perm::BatchesRead>,
     State(state): State<AppState>,
@@ -165,15 +178,16 @@ pub async fn batch_status(
 ) -> Result<Json<Value>, AppError> {
     // `AND client_id = $2` is essential: a client must never see another
     // client's batches, even if they guess the ID.
-    let batch: Option<(String, i32, i64, Timestamp, String, Option<String>)> = sqlx::query_as(
-        "SELECT channel, total_messages, credits_charged, created_at, approval_status, review_note
+    let batch: Option<BatchRow> = sqlx::query_as(
+        "SELECT channel, total_messages, credits_charged, created_at, approval_status, review_note,
+                COALESCE(from_address, sender_id), subject, body
          FROM batches WHERE id = $1 AND client_id = $2",
     )
     .bind(batch_id)
     .bind(client.client_id)
     .fetch_optional(&state.db)
     .await?;
-    let (channel, total, charged, created_at, approval_status, review_note) =
+    let (channel, total, charged, created_at, approval_status, review_note, from, subject, body) =
         batch.ok_or_else(|| AppError::NotFound("batch not found".into()))?;
 
     // Count messages by status, and by what the network finally reported.
@@ -220,6 +234,12 @@ pub async fn batch_status(
         "batch_id": batch_id,
         "channel": channel,
         "created_at": created_at,
+        // What was sent, so the portal can show it. `from` is the sender ID
+        // or email address chosen (null: the platform default). For
+        // personalised sends this is the template before {{fields}} are filled.
+        "from": from,
+        "subject": subject,
+        "body": body,
         "total": total,
         "credits_charged": charged,
         // not_required | pending | approved | rejected | cancelled
