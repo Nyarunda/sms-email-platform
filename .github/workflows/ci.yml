@@ -8,6 +8,7 @@
 #   test     all unit tests + every API endpoint test, on PostgreSQL 16
 #   audit    no dependency has a known security advisory (RustSec database)
 #   release  the optimised production binary builds
+#   frontend Vue apps type-check, pass their tests and build (frontend/)
 
 name: CI
 
@@ -116,3 +117,20 @@ jobs:
         with:
           workspaces: backend -> target
       - run: cargo build --release --locked
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Exactly the versions in package-lock.json (fails if it's out of date).
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
