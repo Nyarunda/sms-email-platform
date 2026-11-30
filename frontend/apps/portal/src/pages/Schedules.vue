@@ -55,7 +55,10 @@ async function cancel(s: Schedule) {
     empty-title="Nothing scheduled"
     empty-description="On the Send page, tick “Send later” to send at a set time or on repeat."
   >
-    <template #cell-name="{ row }"><span class="font-medium">{{ (row as Schedule).name }}</span></template>
+    <template #cell-name="{ row }">
+      <span v-if="(row as Schedule).name" class="font-medium">{{ (row as Schedule).name }}</span>
+      <span v-else class="text-muted-foreground">Untitled</span>
+    </template>
     <template #cell-channel="{ row }">{{ channelName((row as Schedule).channel) }}</template>
     <template #cell-next_run_at="{ row }">
       <span v-if="open(row as Schedule)">{{ formatDate((row as Schedule).next_run_at) }}</span>

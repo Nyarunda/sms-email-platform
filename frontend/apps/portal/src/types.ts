@@ -223,6 +223,9 @@ export interface PriceQuote {
   /** negotiated | tier | default */
   basis: string
   amount_kes: number
+  /** Smallest and largest single top-up, in KES. */
+  min_topup_kes?: number
+  max_topup_kes?: number
 }
 
 export interface Schedule {

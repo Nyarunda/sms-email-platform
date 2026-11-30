@@ -179,7 +179,7 @@ const columns: Column[] = [
       <Textarea v-model="csv" rows="8" placeholder="name,phone,email,first_name&#10;Jane Wanjiku,+254712345678,jane@example.com,Jane" aria-label="CSV text" />
       <Alert v-if="problems" variant="warning">
         <div class="grid gap-1">
-          <span class="font-medium">{{ formatNumber(problems.invalid) }} row{{ problems.invalid === 1 ? ' was' : 's were' }} skipped. Fix them below and import again:</span>
+          <span class="font-medium">{{ formatNumber(problems.invalid) }} row{{ problems.invalid === 1 ? ' was' : 's were' }} skipped. Fix {{ problems.invalid === 1 ? 'it' : 'them' }} and import again:</span>
           <ul class="text-foreground list-disc pl-5 text-xs">
             <li v-for="p in problems.invalid_rows" :key="p.row">Row {{ p.row }}: {{ p.reason }}</li>
           </ul>

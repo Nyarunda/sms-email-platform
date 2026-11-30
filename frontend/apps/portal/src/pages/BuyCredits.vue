@@ -23,7 +23,7 @@ import {
   toast,
 } from '@stemic/ui'
 import { CreditCard, Landmark, Smartphone } from 'lucide-vue-next'
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
 import { run, useResource } from '../composables/useResource'
@@ -57,6 +57,13 @@ watch(
   },
   { immediate: true },
 )
+
+/** Below the smallest top-up: how many credits reach it at this price. */
+const minimumCredits = computed(() => {
+  const q = quote.value
+  if (!q?.min_topup_kes || q.amount_kes >= q.min_topup_kes) return null
+  return Math.ceil((q.min_topup_kes * 100) / q.price_cents_per_credit)
+})
 
 // While an M-Pesa prompt is open, check for the result every few seconds,
 // and say so when the credits land.
@@ -125,6 +132,12 @@ const channels = [
             <Badge v-if="quote.basis !== 'default'" variant="success" class="ml-1">{{ quote.basis === 'tier' ? 'volume price' : 'your price' }}</Badge>
           </span>
         </div>
+        <Alert v-if="minimumCredits && quote" variant="warning">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span>The smallest top-up is {{ formatKes(quote.min_topup_kes!) }}.</span>
+            <Button size="sm" variant="outline" @click="credits = minimumCredits">Buy {{ formatNumber(minimumCredits) }} credits instead</Button>
+          </div>
+        </Alert>
 
         <TabsRoot default-value="mpesa">
           <TabsList class="mb-4">
@@ -137,7 +150,7 @@ const channels = [
               <FormField label="M-Pesa phone number" for="phone" hint="You'll get a prompt on this phone.">
                 <Input id="phone" v-model="phone" type="tel" placeholder="0712 345 678" required autocomplete="tel" />
               </FormField>
-              <Button type="submit" :loading="busy" :disabled="!quote" class="sm:mb-5">Pay {{ quote ? formatKes(quote.amount_kes) : '' }}</Button>
+              <Button type="submit" :loading="busy" :disabled="!quote || !!minimumCredits" class="sm:mb-5">Pay {{ quote ? formatKes(quote.amount_kes) : '' }}</Button>
             </form>
           </TabsContent>
           <TabsContent value="card">
@@ -145,7 +158,7 @@ const channels = [
               <FormField label="Email for the receipt" for="email" hint="You'll finish paying on PesaPal's secure page.">
                 <Input id="email" v-model="email" type="email" autocomplete="email" />
               </FormField>
-              <Button type="submit" :loading="busy" :disabled="!quote" class="sm:mb-5">Continue to payment</Button>
+              <Button type="submit" :loading="busy" :disabled="!quote || !!minimumCredits" class="sm:mb-5">Continue to payment</Button>
             </form>
           </TabsContent>
           <TabsContent v-if="paybill.data.value" value="paybill">

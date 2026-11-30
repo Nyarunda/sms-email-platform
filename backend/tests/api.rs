@@ -6213,6 +6213,9 @@ async fn volume_tiers_and_negotiated_prices(pool: PgPool) {
         (r.body["basis"].clone(), r.body["amount_kes"].clone()),
         (json!("default"), json!(800))
     );
+    // The top-up limits come with every quote.
+    assert_eq!(r.body["min_topup_kes"], 10);
+    assert!(r.body["max_topup_kes"].as_i64().unwrap() >= 10);
 
     // Tiers like Mobile Sasa's: the more you buy, the less per SMS.
     let tiers = json!({ "tiers": [
