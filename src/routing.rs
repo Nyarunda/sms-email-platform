@@ -241,7 +241,7 @@ impl ProviderRouter {
     async fn load(&self, db: &PgPool, secrets: &SecretBox) -> Result<Snapshot, sqlx::Error> {
         let rows: Vec<(Uuid, String, String, String, Value, Option<String>)> = sqlx::query_as(
             "SELECT id, name, channel, kind, settings, secret_encrypted
-             FROM provider_accounts WHERE is_enabled
+             FROM provider_accounts WHERE is_enabled AND channel IN ('sms', 'email')
              ORDER BY priority, created_at",
         )
         .fetch_all(db)

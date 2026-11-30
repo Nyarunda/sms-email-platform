@@ -57,6 +57,10 @@ pub struct Config {
     /// Secret part of the callback URL. Daraja callbacks are NOT signed, so this
     /// (plus re-checking every payment with Safaricom) is what stops fakes.
     pub mpesa_callback_secret: String,
+    /// If set, M-Pesa callbacks (STK and Paybill) are only accepted from these
+    /// IP addresses (Safaricom publishes its list). Empty = any address; the
+    /// secret in the URL still protects them.
+    pub mpesa_callback_allowed_ips: Vec<String>,
     pub mpesa_account_reference: String,
     /// Price of one credit in Kenyan cents (80 = KES 0.80).
     pub sms_price_cents: i64,
@@ -145,6 +149,11 @@ impl Config {
             mpesa_transaction_type: optional("MPESA_TRANSACTION_TYPE", "CustomerPayBillOnline"),
             public_base_url: optional("PUBLIC_BASE_URL", ""),
             mpesa_callback_secret: optional("MPESA_CALLBACK_SECRET", ""),
+            mpesa_callback_allowed_ips: optional("MPESA_CALLBACK_ALLOWED_IPS", "")
+                .split(',')
+                .map(|ip| ip.trim().to_string())
+                .filter(|ip| !ip.is_empty())
+                .collect(),
             mpesa_account_reference: optional("MPESA_ACCOUNT_REFERENCE", "TOPUP"),
             sms_price_cents: number("SMS_PRICE_CENTS", 80)?,
             email_price_cents: number("EMAIL_PRICE_CENTS", 5)?,
@@ -390,6 +399,7 @@ impl Config {
             mpesa_passkey: String::new(),
             mpesa_transaction_type: "CustomerPayBillOnline".into(),
             public_base_url: "https://example.test".into(),
+            mpesa_callback_allowed_ips: Vec::new(),
             mpesa_callback_secret: "test-callback-secret-0123456789abcdef".into(),
             mpesa_account_reference: "TOPUP".into(),
             sms_price_cents: 80,

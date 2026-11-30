@@ -22,6 +22,8 @@ pub struct AccountView {
     name: String,
     contact_email: String,
     sender_id: Option<String>,
+    /// For M-Pesa Paybill payments: this for SMS credits, plus "E" for email.
+    account_number: String,
     sms_credits: i64,
     email_credits: i64,
     sms_warning_at: i64,
@@ -41,7 +43,7 @@ pub async fn get_account(
 
 async fn fetch_account(state: &AppState, client_id: Uuid) -> Result<AccountView, AppError> {
     let account = sqlx::query_as::<_, AccountView>(
-        "SELECT id, name, contact_email, sender_id, sms_credits, email_credits,
+        "SELECT id, name, contact_email, sender_id, account_number, sms_credits, email_credits,
                 sms_warning_at, sms_critical_at, email_warning_at, email_critical_at, created_at
          FROM clients WHERE id = $1",
     )

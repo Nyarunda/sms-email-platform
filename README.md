@@ -482,6 +482,42 @@ Going live: get Daraja production keys, set `MPESA_MODE=production`, `MPESA_SHOR
 
 ---
 
+## 7b. Paybill, card and bank payments
+
+**M-Pesa Paybill.** Every company has an account number (`GET /v1/account` →
+`account_number`, e.g. `ST10001`). Customers pay the Paybill number from the M-Pesa
+menu with that account number for SMS credits, or with an `E` on the end (`ST10001E`)
+for email credits. Credits are added at the company's price (negotiated, tier or
+default), and each M-Pesa transaction is counted once.
+
+- Once per shortcode, an owner calls `POST /admin/paybill/register-urls` so Safaricom
+  knows where to send payments.
+- Unknown account numbers are refused at validation (if Safaricom has enabled it for
+  your shortcode). Any that still arrive, and payments above `MAX_TOPUP_KES`, wait in
+  `GET /admin/paybill`. Matching one to a company takes two people
+  (`/assign` then `/approve`), like M-Pesa reviews. `/returned` records a refund made
+  outside the system.
+- Paybill confirmations aren't signed by Safaricom. They're protected by the secret in
+  the URL and, if you set `MPESA_CALLBACK_ALLOWED_IPS` to Safaricom's published
+  addresses, by IP address. Reconcile against the Paybill statement regularly.
+
+**Card and bank (PesaPal).** An owner adds a payment provider account:
+
+```bash
+curl -X POST http://127.0.0.1:8081/admin/providers -H "Authorization: Bearer $STAFF" \
+  -H 'Content-Type: application/json' -d '{ "name": "PesaPal", "channel": "payments",
+  "kind": "pesapal", "settings": { "environment": "live" },
+  "secret": { "consumer_key": "...", "consumer_secret": "..." } }'
+curl -X POST http://127.0.0.1:8081/admin/providers/<id>/register-ipn -H "Authorization: Bearer $STAFF"
+```
+
+Then `POST /v1/topups/card {"channel": "sms", "credits": 5000}` returns a
+`redirect_url` to the provider's payment page. When the provider reports back, the
+order's real status is fetched from the provider before credits are added; open
+orders are re-checked every 30 seconds and closed after 24 hours if never paid. An
+amount mismatch goes to `GET /admin/card-payments?status=needs_review`; a payment
+reversed after crediting is marked `reversed` for staff to follow up.
+
 ## 8. Running in production with no downtime
 
 - **Run at least 2 copies** of the app behind a load balancer. If one dies, the other keeps serving.
