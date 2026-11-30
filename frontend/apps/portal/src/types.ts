@@ -81,6 +81,8 @@ export interface Message {
   created_at: string
   sent_at: string | null
   delivered_at: string | null
+  /** The text this person got (in the list only, not the CSV export). */
+  text?: string
 }
 
 export interface MessagePage {
@@ -92,6 +94,13 @@ export interface BatchStatus {
   batch_id: string
   channel: Channel
   created_at: string
+  /** Sender ID or email address chosen; null means the platform default. */
+  from: string | null
+  subject: string | null
+  /** The shared text; for personalised sends, with the fields left blank. */
+  body: string
+  /** People got different texts: each one's is on its message (`text`). */
+  personalised: boolean
   total: number
   credits_charged: number
   approval_status: string
@@ -214,4 +223,23 @@ export interface PriceQuote {
   /** negotiated | tier | default */
   basis: string
   amount_kes: number
+  /** Smallest and largest single top-up, in KES. */
+  min_topup_kes?: number
+  max_topup_kes?: number
+}
+
+export interface Schedule {
+  id: string
+  name: string
+  channel: Channel
+  /** none | daily | weekly */
+  repeat: string
+  /** active | paused | completed | cancelled */
+  status: string
+  next_run_at: string
+  run_count: number
+  last_run_at: string | null
+  last_batch_id: string | null
+  last_error: string | null
+  created_at: string
 }

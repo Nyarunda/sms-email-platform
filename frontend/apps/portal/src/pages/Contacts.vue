@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  Alert,
   Badge,
   Button,
   Card,
@@ -17,7 +18,7 @@ import {
   type Column,
 } from '@stemic/ui'
 import { Plus, Search, Upload } from 'lucide-vue-next'
-import { reactive, ref } from 'vue'
+import { reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
 import { run, useResource } from '../composables/useResource'
@@ -59,17 +60,35 @@ async function add() {
 const importing = ref(false)
 const csv = ref('')
 const importGroup = ref('')
+interface ImportResult {
+  created: number
+  updated: number
+  invalid: number
+  /** Up to 100, numbered from the first row under the header. */
+  invalid_rows: { row: number; reason: string }[]
+}
+const problems = ref<ImportResult | null>(null)
+watch(importing, (open) => {
+  if (!open) problems.value = null
+})
+
 async function importContacts() {
   const rows = parseCsv(csv.value)
   if (!rows.length) return
+  problems.value = null
   const result = await run(
-    () => api.post<Record<string, number>>('/v1/contacts/import', { contacts: rows, group_id: importGroup.value || undefined }),
-    (r) => `Imported: ${Object.entries(r).map(([k, v]) => `${v} ${k}`).join(', ')}`,
+    () => api.post<ImportResult>('/v1/contacts/import', { contacts: rows, group_id: importGroup.value || undefined }),
+    (r) => `${formatNumber(r.created)} added, ${formatNumber(r.updated)} updated${r.invalid ? `, ${formatNumber(r.invalid)} skipped` : ''}`,
   )
   if (result) {
-    importing.value = false
-    csv.value = ''
     void contacts.reload()
+    csv.value = ''
+    // Keep the window open to show which rows were skipped and why.
+    if (result.invalid > 0) {
+      problems.value = result
+      return
+    }
+    importing.value = false
   }
 }
 async function readFile(event: Event) {
@@ -142,7 +161,7 @@ const columns: Column[] = [
   <Dialog v-model:open="adding" title="Add a contact" description="A phone number, an email address, or both.">
     <form id="add-contact" class="grid gap-4" @submit.prevent="add">
       <FormField label="Name" for="c-name"><Input id="c-name" v-model="newContact.name" /></FormField>
-      <FormField label="Phone" for="c-phone" hint="International format, e.g. +254712345678"><Input id="c-phone" v-model="newContact.phone" type="tel" /></FormField>
+      <FormField label="Phone" for="c-phone" hint="e.g. 0712345678 or +254712345678"><Input id="c-phone" v-model="newContact.phone" type="tel" /></FormField>
       <FormField label="Email" for="c-email"><Input id="c-email" v-model="newContact.email" type="email" /></FormField>
       <FormField v-if="groups.data.value.length" label="Group" for="c-group">
         <NativeSelect id="c-group" v-model="newContact.group" placeholder="None" :options="groups.data.value.map((g) => ({ value: g.id, label: g.name }))" />
@@ -158,6 +177,14 @@ const columns: Column[] = [
     <div class="grid gap-4">
       <Input type="file" accept=".csv,text/csv" aria-label="CSV file" @change="readFile" />
       <Textarea v-model="csv" rows="8" placeholder="name,phone,email,first_name&#10;Jane Wanjiku,+254712345678,jane@example.com,Jane" aria-label="CSV text" />
+      <Alert v-if="problems" variant="warning">
+        <div class="grid gap-1">
+          <span class="font-medium">{{ formatNumber(problems.invalid) }} row{{ problems.invalid === 1 ? ' was' : 's were' }} skipped. Fix {{ problems.invalid === 1 ? 'it' : 'them' }} and import again:</span>
+          <ul class="text-foreground list-disc pl-5 text-xs">
+            <li v-for="p in problems.invalid_rows" :key="p.row">Row {{ p.row }}: {{ p.reason }}</li>
+          </ul>
+        </div>
+      </Alert>
       <FormField v-if="groups.data.value.length" label="Add them to a group" for="i-group">
         <NativeSelect id="i-group" v-model="importGroup" placeholder="None" :options="groups.data.value.map((g) => ({ value: g.id, label: g.name }))" />
       </FormField>

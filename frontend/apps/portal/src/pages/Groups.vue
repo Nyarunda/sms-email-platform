@@ -58,7 +58,7 @@ async function remove(group: Group) {
     <template #cell-members="{ row }">{{ formatNumber((row as Group).members) }}</template>
     <template #cell-created_at="{ row }">{{ formatDate((row as Group).created_at) }}</template>
     <template #actions="{ row }">
-      <Button size="sm" variant="ghost" @click="router.push({ name: 'send' })">Send</Button>
+      <Button size="sm" variant="ghost" @click="router.push({ name: 'send', query: { group: (row as Group).id } })">Send</Button>
       <Button size="sm" variant="ghost" @click="start(row as Group)">Edit</Button>
       <Button size="sm" variant="ghost" class="text-destructive" @click="remove(row as Group)">Delete</Button>
     </template>

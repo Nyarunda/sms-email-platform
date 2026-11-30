@@ -68,7 +68,7 @@ fn clean_contact(
     }
     let phone = match phone.map(str::trim).filter(|p| !p.is_empty()) {
         Some(raw) => Some(normalize_phone(raw).ok_or_else(|| {
-            format!("invalid phone \"{raw}\": use international format like +254712345678")
+            format!("invalid phone \"{raw}\": use a number like 0712345678 or +254712345678")
         })?),
         None => None,
     };

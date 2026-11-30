@@ -63,7 +63,7 @@ pub async fn quote(
     client: Member<perm::AccountRead>,
     State(state): State<AppState>,
     Query(params): Query<QuoteParams>,
-) -> Result<Json<pricing::Quote>, AppError> {
+) -> Result<Json<Value>, AppError> {
     if !(1..=MAX_QUOTE_CREDITS).contains(&params.credits) {
         return Err(AppError::BadRequest(format!(
             "credits must be 1 to {MAX_QUOTE_CREDITS}"
@@ -77,7 +77,12 @@ pub async fn quote(
         params.credits,
     )
     .await?;
-    Ok(Json(quote))
+    // Plus the top-up limits, so the portal can say "the smallest top-up is
+    // KES 10" before the customer tries to pay less.
+    let mut body = serde_json::to_value(quote).map_err(|e| AppError::Internal(e.to_string()))?;
+    body["min_topup_kes"] = json!(state.config.min_topup_kes);
+    body["max_topup_kes"] = json!(state.config.max_topup_kes);
+    Ok(Json(body))
 }
 
 pub async fn admin_price_list(
