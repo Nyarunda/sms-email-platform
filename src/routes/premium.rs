@@ -374,7 +374,7 @@ pub struct SubscriberView {
     cancelled_at: Option<Timestamp>,
 }
 
-pub async fn subscribers(
+pub(crate) async fn subscribers(
     client: Member<perm::BatchesRead>,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -469,6 +469,9 @@ pub async fn send_to_subscribers(
     Ok((StatusCode::ACCEPTED, Json(response)))
 }
 
+/// (from_number, link_id, premium_service_id, premium_replied_at)
+type InboundRow = (String, Option<String>, Option<Uuid>, Option<Timestamp>);
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reply {
@@ -486,7 +489,7 @@ pub async fn reply(
 ) -> Result<(StatusCode, Json<Value>), AppError> {
     let text = check_text(&req.message)?;
     let mut tx = state.db.begin().await?;
-    let row: Option<(String, Option<String>, Option<Uuid>, Option<Timestamp>)> = sqlx::query_as(
+    let row: Option<InboundRow> = sqlx::query_as(
         "SELECT from_number, link_id, premium_service_id, premium_replied_at
          FROM inbound_messages WHERE id = $1 AND client_id = $2 FOR UPDATE",
     )
