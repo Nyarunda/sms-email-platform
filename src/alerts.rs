@@ -34,6 +34,10 @@ pub async fn run(state: AppState, mut stop: watch::Receiver<bool>) {
         if let Err(err) = check_all_clients(&state).await {
             error!("balance alert check failed: {err:?}");
         }
+        // Sender ID approvals: reminders before they expire, and expiry.
+        if let Err(err) = crate::routes::sender_ids::check_expiries(&state).await {
+            error!("sender ID expiry check failed: {err:?}");
+        }
         sleep_or_stop(&mut stop, CHECK_EVERY).await;
     }
     info!("balance alert checker stopped");

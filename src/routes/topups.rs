@@ -50,7 +50,7 @@ const DUPLICATE_PROMPT_WINDOW_SECONDS: i32 = 60;
 
 /// What a purchase costs, in whole shillings, rounded UP (M-Pesa has no cents).
 pub fn price_kes(price_cents_per_credit: i64, credits: i64) -> i64 {
-    (credits * price_cents_per_credit + 99) / 100
+    crate::pricing::amount_kes(price_cents_per_credit, credits)
 }
 
 // ---------------------------------------------------------------------------
@@ -108,11 +108,16 @@ pub async fn start_mpesa_topup(
     })?;
 
     let config = &state.config;
-    let price_cents = match req.channel {
-        Channel::Sms => config.sms_price_cents,
-        Channel::Email => config.email_price_cents,
-    };
-    let amount_kes = price_kes(price_cents, req.credits);
+    // Negotiated price, else the volume tier for this many credits, else the default.
+    let quote = crate::pricing::quote(
+        &state.db,
+        config,
+        member.client_id,
+        req.channel,
+        req.credits,
+    )
+    .await?;
+    let amount_kes = quote.amount_kes;
     if amount_kes < config.min_topup_kes || amount_kes > config.max_topup_kes {
         return Err(AppError::BadRequest(format!(
             "a top-up must cost between KES {} and KES {} (this one is KES {amount_kes})",

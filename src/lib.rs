@@ -19,6 +19,7 @@ pub mod mpesa;
 pub mod pacer;
 pub mod passwords;
 pub mod permissions;
+pub mod pricing;
 pub mod providers;
 pub mod routes;
 pub mod routing;

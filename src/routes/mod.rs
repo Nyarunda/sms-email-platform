@@ -14,8 +14,10 @@ mod api_keys;
 mod contacts;
 mod delivery;
 mod messages;
+mod pricing;
 mod providers;
 mod send;
+pub mod sender_ids;
 pub mod staff;
 mod stats;
 mod templates;
@@ -72,6 +74,27 @@ pub fn public_router(state: AppState) -> Router {
             get(account::list_notifications),
         )
         // ---- Sending ----
+        // ---- Sender IDs and prices ----
+        .route(
+            "/v1/sender-ids",
+            get(sender_ids::list).post(sender_ids::apply),
+        )
+        .route("/v1/sender-ids/{id}", delete(sender_ids::withdraw))
+        .route(
+            "/v1/sender-ids/{id}/documents",
+            post(sender_ids::upload_document),
+        )
+        .route(
+            "/v1/sender-ids/{id}/documents/{doc_id}",
+            delete(sender_ids::delete_document),
+        )
+        .route("/v1/sender-ids/{id}/submit", post(sender_ids::submit))
+        .route(
+            "/v1/sender-ids/{id}/default",
+            post(sender_ids::make_default),
+        )
+        .route("/v1/pricing", get(pricing::price_list))
+        .route("/v1/pricing/quote", get(pricing::quote))
         .route("/v1/sms", post(messages::send_sms))
         .route("/v1/email", post(messages::send_email))
         .route("/v1/send", post(send::send))
@@ -186,6 +209,24 @@ pub fn admin_router(state: AppState) -> Router {
         .route(
             "/admin/suppressions/{channel}/{recipient}",
             delete(delivery::remove_suppression),
+        )
+        // ---- Sender ID applications ----
+        .route("/admin/sender-ids", get(sender_ids::review_queue))
+        .route("/admin/sender-ids/{id}", get(sender_ids::staff_get))
+        .route(
+            "/admin/sender-ids/{id}/documents/{doc_id}",
+            get(sender_ids::download_document),
+        )
+        .route(
+            "/admin/sender-ids/{id}/networks/{network}",
+            post(sender_ids::decide),
+        )
+        // ---- Prices ----
+        .route("/admin/pricing", get(pricing::admin_price_list))
+        .route("/admin/pricing/{channel}", put(pricing::set_tiers))
+        .route(
+            "/admin/clients/{id}/prices",
+            put(pricing::set_client_prices),
         )
         // ---- Provider accounts (who delivers SMS and email) ----
         .route(

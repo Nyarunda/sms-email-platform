@@ -70,6 +70,11 @@ pub enum StaffPermission {
     /// Add, change, test and switch off provider accounts. Owners only:
     /// these hold the keys that send every customer's messages.
     ManageProviders,
+    /// Review sender ID applications and record each network's decision
+    /// (account managers: their assigned companies only).
+    ReviewSenderIds,
+    /// Set price tiers and negotiated prices.
+    ManagePricing,
 }
 
 impl StaffRole {
@@ -91,6 +96,8 @@ impl StaffRole {
             P::ViewPlatformStats => matches!(self, Owner | SubAdmin),
             P::ViewProviders => matches!(self, Owner | SubAdmin),
             P::ManageProviders => matches!(self, Owner),
+            P::ReviewSenderIds => matches!(self, Owner | SubAdmin | AccountManager),
+            P::ManagePricing => matches!(self, Owner | SubAdmin),
         }
     }
 
@@ -189,10 +196,13 @@ pub enum ClientPermission {
     /// Where we POST delivery events (the company's own system).
     #[serde(rename = "webhooks:manage")]
     WebhooksManage,
+    /// Apply for sender IDs (with company documents) and choose the default.
+    #[serde(rename = "sender_ids:manage")]
+    SenderIdsManage,
 }
 
 impl ClientPermission {
-    pub const ALL: [ClientPermission; 14] = [
+    pub const ALL: [ClientPermission; 15] = [
         ClientPermission::AccountRead,
         ClientPermission::AccountSettingsUpdate,
         ClientPermission::TransactionsRead,
@@ -207,6 +217,7 @@ impl ClientPermission {
         ClientPermission::ContactsManage,
         ClientPermission::TemplatesManage,
         ClientPermission::WebhooksManage,
+        ClientPermission::SenderIdsManage,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -225,6 +236,7 @@ impl ClientPermission {
             ClientPermission::ContactsManage => "contacts:manage",
             ClientPermission::TemplatesManage => "templates:manage",
             ClientPermission::WebhooksManage => "webhooks:manage",
+            ClientPermission::SenderIdsManage => "sender_ids:manage",
         }
     }
 
@@ -253,7 +265,9 @@ impl ClientPermission {
             | ClientPermission::UsersManage
             | ClientPermission::ApiKeysManage
             | ClientPermission::TopUpsCreate
-            | ClientPermission::WebhooksManage => false,
+            | ClientPermission::WebhooksManage
+            // Applications carry the company's legal documents: people only.
+            | ClientPermission::SenderIdsManage => false,
         }
     }
 }
@@ -277,6 +291,7 @@ impl ClientRole {
             P::ContactsManage => matches!(self, Owner | Admin | Developer | Sender),
             P::TemplatesManage => matches!(self, Owner | Admin | Developer | Sender),
             P::WebhooksManage => matches!(self, Owner | Admin | Developer),
+            P::SenderIdsManage => matches!(self, Owner | Admin),
         }
     }
 
@@ -362,6 +377,7 @@ pub mod perm {
         AccountRead, AccountSettingsUpdate, TransactionsRead, NotificationsRead,
         UsersManage, ApiKeysManage, SmsSend, EmailSend, BatchesRead,
         TopUpsCreate, StatsRead, ContactsManage, TemplatesManage, WebhooksManage,
+        SenderIdsManage,
     );
 }
 
@@ -370,7 +386,8 @@ pub mod staff_perm {
     permission_markers!(StaffPermission, StaffPermissionMarker:
         ManageStaff, AssignAccountManagers, CreateClients, ViewClients,
         UpdateClients, RecordTopUps, ManageClientUsers, ViewAuditLog,
-        ViewPlatformStats, ViewProviders, ManageProviders,
+        ViewPlatformStats, ViewProviders, ManageProviders, ReviewSenderIds,
+        ManagePricing,
     );
 }
 
@@ -429,6 +446,7 @@ mod tests {
         assert!(!ClientPermission::ApiKeysManage.allowed_for_api_keys());
         assert!(!ClientPermission::TopUpsCreate.allowed_for_api_keys());
         assert!(!ClientPermission::WebhooksManage.allowed_for_api_keys());
+        assert!(!ClientPermission::SenderIdsManage.allowed_for_api_keys());
         assert!(ClientPermission::SmsSend.allowed_for_api_keys());
     }
 
