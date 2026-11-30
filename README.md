@@ -506,6 +506,36 @@ refunded if it finally fails. Delivery and read receipts update the message; rep
 go to the company that messaged that person in the last 24 hours, in `GET /v1/inbound`
 and as `message.received` webhooks.
 
+## 6h. USSD menus and surveys
+
+Companies build **flows**: small graphs of screens written as JSON (`menu` with numbered
+options, `input` for text / numbers / phone numbers / 1-5 ratings, and `end`). An input
+can have `branches` (`eq`, `in`, `contains`, `lt`, `gt`, `between`, optionally testing an
+earlier answer with `"var"`), which is how **conditional questions** work. `{{name}}`
+in any text shows an earlier answer. The full format is at the top of `src/flow.rs`.
+
+```
+POST /v1/flows {"name": "Main", "kind": "ussd", "definition": {...}}   -> a draft
+POST /v1/flows/{id}/simulate {}                                       -> first screen + session
+POST /v1/flows/{id}/simulate {"session": {...}, "input": "1"}         -> next screen
+PATCH /v1/flows/{id} {"status": "live"}                               (or "closed")
+GET  /v1/flows/{id}/results    counts per answer     GET /v1/flows/{id}/sessions
+```
+
+**USSD.** Staff add codes rented from Africa's Talking and give them to companies:
+`POST /admin/ussd-codes {"code": "*384*12#", "client_id": "..."}`. The company picks the
+menu: `POST /v1/ussd-codes/assign {"code": "*384*12#", "flow_id": "..."}`. Set the AT USSD
+callback to `https://<your api>/webhooks/africastalking-ussd/<DELIVERY_WEBHOOK_SECRET>`.
+Each session costs `USSD_SESSION_CREDITS` SMS credits (taken when it starts); screens are
+limited to 182 characters; idle sessions are marked abandoned after 5 minutes.
+
+**SMS surveys** (`"kind": "survey"`). `POST /v1/flows/{id}/send {"to": [...], "reply_to":
+"+254711000001"}` texts the first question from a number replies can reach: the company's
+dedicated number, or a shared shortcode where it has a keyword (people then answer
+"ACME 2"). Each answer brings the next question, following the branches; everything is
+charged like ordinary SMS. One survey per person per company at a time; 3 days without an
+answer = abandoned. Finished sessions send a `flow.completed` webhook with the answers.
+
 ## 7. Selling credits with M-Pesa
 
 Companies buy credits themselves (`POST /v1/topups/mpesa`): they get the M-Pesa PIN

@@ -14,6 +14,7 @@ pub mod auth;
 pub mod config;
 pub mod credits;
 pub mod error;
+pub mod flow;
 pub mod models;
 pub mod mpesa;
 pub mod pacer;

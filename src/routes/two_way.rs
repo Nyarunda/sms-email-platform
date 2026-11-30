@@ -17,6 +17,9 @@
 //!   * The company gets a "message.received" webhook and sees the message
 //!     in `GET /v1/inbound`.
 //!
+//!   * Someone answering one of the company's SMS surveys gets the next
+//!     question instead (see routes/flows.rs).
+//!
 //! Company: GET /v1/inbound, GET /v1/inbound-numbers,
 //!          GET|POST /v1/keywords, DELETE /v1/keywords/{id}
 //! Staff:   GET|POST /admin/inbound-numbers
@@ -203,6 +206,19 @@ pub async fn receive(
     }
     crate::webhooks::enqueue_inbound_event(&mut *tx, inbound_id).await?;
     tx.commit().await?;
+
+    // Someone answering an SMS survey: the answer is the text after the
+    // keyword on a shared code, or the whole text on a dedicated number.
+    if action == "received" {
+        let answer = if keyword.is_some() { rest } else { text.trim() };
+        match super::flows::continue_sms_survey(state, client_id, &from_number, &number, answer)
+            .await
+        {
+            Ok(true) => return Ok(action),
+            Ok(false) => {}
+            Err(err) => tracing::warn!("survey reply for inbound {inbound_id} failed: {err:?}"),
+        }
+    }
 
     // Auto-reply (not after STOP): charged to the company like any SMS. If
     // they're out of credits the reply is skipped; the message is still kept.
