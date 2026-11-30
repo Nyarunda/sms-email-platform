@@ -34,6 +34,7 @@ use crate::audit;
 use crate::auth::Staff;
 use crate::error::{is_unique_violation, AppError};
 use crate::models::Channel;
+use crate::payments::CardGateway;
 use crate::permissions::staff_perm;
 use crate::providers::{EmailProvider, SmsProvider};
 use crate::routing::{decrypt_secret, is_test_kind, secret_context};
