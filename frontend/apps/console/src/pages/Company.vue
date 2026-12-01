@@ -23,7 +23,7 @@ import {
   toast,
   type Column,
 } from '@stemic/ui'
-import { ArrowLeft, Ban, Copy, Plus, RotateCcw, UserPlus } from 'lucide-vue-next'
+import { ArrowLeft, Ban, Copy, Plus, RotateCcw, ScrollText, UserPlus } from 'lucide-vue-next'
 import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
@@ -193,6 +193,7 @@ const usageOf = (channel: string) => company.data.value?.usage_30d.find((u) => u
       <template #actions>
         <Button size="sm" variant="ghost" @click="router.push({ name: 'companies' })"><ArrowLeft /> Companies</Button>
         <Badge :variant="company.data.value.is_active ? 'success' : 'destructive'">{{ company.data.value.is_active ? 'Active' : 'Suspended' }}</Badge>
+        <Button v-if="session.isSenior" size="sm" variant="ghost" @click="router.push({ name: 'audit', query: { client: id } })"><ScrollText /> History</Button>
         <Button size="sm" variant="outline" @click="topUpOpen = true"><Plus /> Add credits</Button>
         <Button v-if="company.data.value.is_active" size="sm" variant="outline" class="text-destructive" @click="setActive(false)"><Ban /> Suspend</Button>
         <Button v-else size="sm" @click="setActive(true)"><RotateCcw /> Reactivate</Button>

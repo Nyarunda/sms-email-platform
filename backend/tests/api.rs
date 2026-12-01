@@ -790,6 +790,50 @@ async fn audit_log_records_actions_and_is_restricted(pool: PgPool) {
             .status,
         StatusCode::FORBIDDEN
     );
+
+    // Filters, with names for people and companies.
+    let r = app
+        .as_owner(
+            "GET",
+            &format!("/admin/audit-log?client_id={}&action=topup", company.id),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let entries = r.body.as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["action"], "topup.create");
+    assert_eq!(entries[0]["client_name"], "Acme");
+    assert!(entries[0]["actor_name"].is_string(), "{entries:?}");
+    // "_" and "%" in the filter are literal, not wildcards.
+    let r = app
+        .as_owner("GET", "/admin/audit-log?action=to%25", None)
+        .await;
+    assert_eq!(r.body.as_array().unwrap().len(), 0);
+    // Older pages.
+    let newest = app.as_owner("GET", "/admin/audit-log?limit=1", None).await;
+    let first_id = newest.body[0]["id"].as_i64().unwrap();
+    let older = app
+        .as_owner(
+            "GET",
+            &format!("/admin/audit-log?before_id={first_id}"),
+            None,
+        )
+        .await;
+    assert!(older
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["id"].as_i64().unwrap() < first_id));
+
+    // The staff list shows two-factor status and assigned companies.
+    let staff = app.as_owner("GET", "/admin/staff", None).await;
+    assert_eq!(staff.status, StatusCode::OK, "{:?}", staff.body);
+    let listed = staff.body.as_array().unwrap();
+    assert!(listed
+        .iter()
+        .all(|s| s["two_factor_enabled"].is_boolean() && s["client_ids"].is_array()));
 }
 
 // ===========================================================================

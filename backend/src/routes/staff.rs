@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{check_login_allowed, login_failed, normalize_login_email, ListParams};
+use super::{check_login_allowed, login_failed, normalize_login_email};
 use crate::audit::{self, Actor};
 use crate::auth::{
     constant_time_eq, create_staff_session, generate_token, hash_token, Staff, StaffSession,
@@ -481,6 +481,9 @@ pub struct StaffView {
     role: String,
     is_active: bool,
     created_at: Timestamp,
+    two_factor_enabled: bool,
+    /// Companies an account manager looks after (empty for everyone else).
+    client_ids: Vec<Uuid>,
 }
 
 pub async fn list_staff(
@@ -488,7 +491,11 @@ pub async fn list_staff(
     _me: Staff<staff_perm::ManageStaff>,
 ) -> Result<Json<Vec<StaffView>>, AppError> {
     let rows = sqlx::query_as::<_, StaffView>(
-        "SELECT id, email, name, role, is_active, created_at FROM staff_users ORDER BY created_at",
+        "SELECT s.id, s.email, s.name, s.role, s.is_active, s.created_at,
+                s.totp_enabled AS two_factor_enabled,
+                COALESCE(ARRAY(SELECT a.client_id FROM account_manager_clients a WHERE a.staff_id = s.id),
+                         '{}'::uuid[]) AS client_ids
+         FROM staff_users s ORDER BY s.created_at",
     )
     .fetch_all(&state.db)
     .await?;
@@ -669,22 +676,71 @@ pub struct AuditEntry {
     id: i64,
     actor_type: String,
     actor_id: Option<Uuid>,
+    /// Who: the staff member's or company user's name, or the key's name.
+    actor_name: Option<String>,
     client_id: Option<Uuid>,
+    client_name: Option<String>,
     action: String,
     details: Value,
     created_at: Timestamp,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditParams {
+    limit: Option<i64>,
+    /// One company's entries only.
+    client_id: Option<Uuid>,
+    /// One person's entries only (staff, company user or API key id).
+    actor_id: Option<Uuid>,
+    /// Actions starting with this, e.g. "topup" or "staff.".
+    action: Option<String>,
+    /// Older pages: entries before this id.
+    before_id: Option<i64>,
+}
+
 pub(crate) async fn audit_log(
     State(state): State<AppState>,
     _me: Staff<staff_perm::ViewAuditLog>,
-    Query(params): Query<ListParams>,
+    Query(params): Query<AuditParams>,
 ) -> Result<Json<Vec<AuditEntry>>, AppError> {
+    let action = params
+        .action
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty());
+    if action.is_some_and(|a| a.len() > 64) {
+        return Err(AppError::BadRequest("action filter is too long".into()));
+    }
+    // LIKE wildcards in the filter are taken literally.
+    let action_prefix = action.map(|a| {
+        format!(
+            "{}%",
+            a.replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        )
+    });
     let rows = sqlx::query_as::<_, AuditEntry>(
-        "SELECT id, actor_type, actor_id, client_id, action, details, created_at
-         FROM audit_log ORDER BY created_at DESC, id DESC LIMIT $1",
+        "SELECT l.id, l.actor_type, l.actor_id,
+                COALESCE(su.name, cu.name, k.name) AS actor_name,
+                l.client_id, c.name AS client_name, l.action, l.details, l.created_at
+         FROM audit_log l
+         LEFT JOIN staff_users su ON l.actor_type = 'staff' AND su.id = l.actor_id
+         LEFT JOIN client_users cu ON l.actor_type = 'client_user' AND cu.id = l.actor_id
+         LEFT JOIN api_keys k ON l.actor_type = 'api_key' AND k.id = l.actor_id
+         LEFT JOIN clients c ON c.id = l.client_id
+         WHERE ($2::uuid IS NULL OR l.client_id = $2)
+           AND ($3::uuid IS NULL OR l.actor_id = $3)
+           AND ($4::text IS NULL OR l.action LIKE $4)
+           AND ($5::bigint IS NULL OR l.id < $5)
+         ORDER BY l.id DESC LIMIT $1",
     )
-    .bind(params.limit())
+    .bind(params.limit.unwrap_or(50).clamp(1, 200))
+    .bind(params.client_id)
+    .bind(params.actor_id)
+    .bind(action_prefix)
+    .bind(params.before_id)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(rows))

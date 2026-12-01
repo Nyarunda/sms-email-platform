@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { AppShell, Badge, DropdownMenuItem, type NavGroup } from '@stemic/ui'
-import { Building2, ClipboardCheck, LayoutDashboard, UserCog } from 'lucide-vue-next'
+import { BadgeDollarSign, Building2, ClipboardCheck, LayoutDashboard, ScrollText, Server, UserCog, Users } from 'lucide-vue-next'
+import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useStaffSession } from '../stores/session'
 
 const session = useStaffSession()
 const router = useRouter()
 
-const nav: NavGroup[] = [
+const nav = computed<NavGroup[]>(() => [
   { items: [{ title: 'Overview', to: '/', icon: LayoutDashboard }] },
   {
     label: 'Customers',
@@ -16,8 +17,21 @@ const nav: NavGroup[] = [
       { title: 'Reviews', to: '/reviews', icon: ClipboardCheck },
     ],
   },
+  {
+    label: 'Platform',
+    items: [
+      { title: 'Pricing', to: '/pricing', icon: BadgeDollarSign },
+      { title: 'Providers', to: '/providers', icon: Server },
+      ...(session.isSenior
+        ? [
+            { title: 'Staff', to: '/staff', icon: Users },
+            { title: 'Audit log', to: '/audit-log', icon: ScrollText },
+          ]
+        : []),
+    ],
+  },
   { label: 'You', items: [{ title: 'Your account', to: '/account', icon: UserCog }] },
-]
+])
 
 async function signOut() {
   await session.logout()

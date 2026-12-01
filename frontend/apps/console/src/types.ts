@@ -155,3 +155,67 @@ export interface CardPayment {
   result_desc: string | null
   created_at: string
 }
+
+export interface PriceTier {
+  min_credits: number
+  price_cents: number
+}
+
+/** GET /admin/pricing: per channel, the default price and volume tiers. */
+export type PriceList = Record<string, { default_price_cents: number; tiers: PriceTier[] }>
+
+export interface ProviderHealth {
+  /** active | paused | misconfigured | disabled */
+  state: string
+  consecutive_failures: number
+  paused_for_seconds: number | null
+  last_error: string | null
+  problem: string | null
+}
+
+export interface ProviderAccount {
+  id: string
+  name: string
+  /** sms | email | whatsapp | payments */
+  channel: string
+  kind: string
+  settings: Record<string, string>
+  /** Names of the secret fields that are set (values are never shown). */
+  secret_fields: string[]
+  priority: number
+  is_enabled: boolean
+  /** Position in the sending order; null when not used. */
+  sending_order: number | null
+  health: ProviderHealth
+  created_at: string
+  updated_at: string
+}
+
+export interface ProviderList {
+  accounts: ProviderAccount[]
+  fallback: Record<string, { provider: string; in_use: boolean }>
+}
+
+export interface StaffMember {
+  id: string
+  email: string
+  name: string
+  role: StaffRole
+  is_active: boolean
+  created_at: string
+  two_factor_enabled: boolean
+  client_ids: string[]
+}
+
+export interface AuditEntry {
+  id: number
+  /** staff | client_user | api_key | system */
+  actor_type: string
+  actor_id: string | null
+  actor_name: string | null
+  client_id: string | null
+  client_name: string | null
+  action: string
+  details: Record<string, unknown>
+  created_at: string
+}

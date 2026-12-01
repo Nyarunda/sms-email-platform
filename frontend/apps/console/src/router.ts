@@ -5,6 +5,8 @@ declare module 'vue-router' {
   interface RouteMeta {
     public?: boolean
     title?: string
+    /** Owners and sub-admins only. */
+    senior?: boolean
   }
 }
 
@@ -20,6 +22,10 @@ export const router = createRouter({
         { path: 'companies', name: 'companies', component: () => import('./pages/Companies.vue'), meta: { title: 'Companies' } },
         { path: 'companies/:id', name: 'company', component: () => import('./pages/Company.vue'), meta: { title: 'Company' } },
         { path: 'reviews', name: 'reviews', component: () => import('./pages/Reviews.vue'), meta: { title: 'Reviews' } },
+        { path: 'pricing', name: 'pricing', component: () => import('./pages/Pricing.vue'), meta: { title: 'Pricing' } },
+        { path: 'providers', name: 'providers', component: () => import('./pages/Providers.vue'), meta: { title: 'Providers' } },
+        { path: 'staff', name: 'staff', component: () => import('./pages/Staff.vue'), meta: { title: 'Staff', senior: true } },
+        { path: 'audit-log', name: 'audit', component: () => import('./pages/AuditLog.vue'), meta: { title: 'Audit log', senior: true } },
         { path: 'account', name: 'account', component: () => import('./pages/Account.vue'), meta: { title: 'Your account' } },
         { path: ':pathMatch(.*)*', redirect: '/' },
       ],
@@ -34,6 +40,7 @@ router.beforeEach(async (to) => {
   if (!session.signedIn) return { name: 'login', query: to.fullPath !== '/' ? { next: to.fullPath } : {} }
   // A temporary password must be replaced before anything else works.
   if (session.me?.must_change_password && to.name !== 'account') return { name: 'account' }
+  if (to.meta.senior && !session.isSenior) return { name: 'overview' }
   return true
 })
 
