@@ -31,4 +31,127 @@ export interface Company {
   sms_credits: number
   email_credits: number
   created_at: string
+  account_number: string
+  whatsapp_credits: number
+  billing_mode: string
+}
+
+export interface Usage {
+  channel: string
+  messages: number
+  failed: number
+}
+
+export interface Transaction {
+  id: number
+  channel: string
+  /** topup | debit | refund | adjustment | bonus */
+  kind: string
+  amount: number
+  balance_after: number
+  reference: string | null
+  amount_paid_cents: number | null
+  created_at: string
+}
+
+/** GET /admin/clients/{id}: one company's page. */
+export interface CompanyDetail extends Company {
+  billing_mode: 'prepaid' | 'postpaid'
+  send_rate_per_second: number | null
+  sms_credit_limit: number
+  email_credit_limit: number
+  payment_terms_days: number
+  sms_price_cents: number | null
+  email_price_cents: number | null
+  approval_threshold: number | null
+  usage_30d: Usage[]
+  paid_30d_cents: number
+  recent_transactions: Transaction[]
+}
+
+export interface CompanyUser {
+  id: string
+  email: string
+  name: string
+  role: string
+  is_active: boolean
+  created_at: string
+}
+
+/** An M-Pesa payment that needs a person (GET /admin/payments/review). */
+export interface PaymentReview {
+  id: string
+  client_id: string
+  channel: string
+  credits: number
+  amount_kes: number
+  phone: string
+  checkout_request_id: string | null
+  result_code: string | null
+  result_desc: string | null
+  created_at: string
+  review_proposed_by: string | null
+  review_proposed_receipt: string | null
+  review_proposed_note: string | null
+  review_proposed_at: string | null
+}
+
+export interface SenderNetwork {
+  network: string
+  status: string
+  reference: string | null
+  decided_at: string | null
+  expires_at: string | null
+}
+
+export interface SenderDocument {
+  id: string
+  kind: string
+  filename: string
+  content_type: string
+  size_bytes: number
+  uploaded_at: string
+}
+
+export interface SenderIdApplication {
+  id: string
+  client_id: string
+  name: string
+  purpose: string
+  status: string
+  sample_message: string | null
+  staff_note: string | null
+  submitted_at: string | null
+  created_at: string
+  networks: SenderNetwork[]
+  documents: SenderDocument[]
+}
+
+/** A Paybill payment nobody could match to a company. */
+export interface PaybillPayment {
+  id: string
+  trans_id: string
+  trans_time: string | null
+  amount_kes: number
+  bill_ref: string
+  msisdn: string | null
+  payer_name: string | null
+  status: string
+  client_id: string | null
+  proposed_by: string | null
+  proposed_client_id: string | null
+  proposed_channel: string | null
+  proposed_note: string | null
+  received_at: string
+}
+
+export interface CardPayment {
+  id: string
+  client_id: string
+  channel: string
+  credits: number
+  amount_kes: number
+  status: string
+  result_desc: string | null
+  created_at: string
 }

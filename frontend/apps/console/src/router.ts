@@ -18,6 +18,9 @@ export const router = createRouter({
       children: [
         { path: '', name: 'overview', component: () => import('./pages/Overview.vue'), meta: { title: 'Overview' } },
         { path: 'companies', name: 'companies', component: () => import('./pages/Companies.vue'), meta: { title: 'Companies' } },
+        { path: 'companies/:id', name: 'company', component: () => import('./pages/Company.vue'), meta: { title: 'Company' } },
+        { path: 'reviews', name: 'reviews', component: () => import('./pages/Reviews.vue'), meta: { title: 'Reviews' } },
+        { path: 'account', name: 'account', component: () => import('./pages/Account.vue'), meta: { title: 'Your account' } },
         { path: ':pathMatch(.*)*', redirect: '/' },
       ],
     },
@@ -28,7 +31,10 @@ router.beforeEach(async (to) => {
   const session = useStaffSession()
   if (!session.loaded) await session.load()
   if (to.meta.public) return session.signedIn && to.name === 'login' ? { name: 'overview' } : true
-  return session.signedIn ? true : { name: 'login' }
+  if (!session.signedIn) return { name: 'login', query: to.fullPath !== '/' ? { next: to.fullPath } : {} }
+  // A temporary password must be replaced before anything else works.
+  if (session.me?.must_change_password && to.name !== 'account') return { name: 'account' }
+  return true
 })
 
 router.afterEach((to) => {

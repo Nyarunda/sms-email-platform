@@ -1053,6 +1053,35 @@ async fn top_up_rules(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn company_page_shows_balances_usage_and_transactions(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 100).await;
+    let sent = app.send_sms(&company.key, &["+254712000001"], "hi").await;
+    assert_eq!(sent.status, StatusCode::ACCEPTED, "{:?}", sent.body);
+
+    let r = app
+        .as_owner("GET", &format!("/admin/clients/{}", company.id), None)
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["name"], "Acme");
+    assert_eq!(r.body["sms_credits"], 99);
+    assert_eq!(r.body["billing_mode"], "prepaid");
+    assert!(r.body["account_number"].as_str().unwrap().starts_with("ST"));
+    assert!(r.body["send_rate_per_second"].is_null());
+    assert_eq!(r.body["usage_30d"][0]["channel"], "sms");
+    assert_eq!(r.body["usage_30d"][0]["messages"], 1);
+    assert_eq!(r.body["paid_30d_cents"], 1000);
+    let kinds: Vec<&str> = r.body["recent_transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, vec!["debit", "topup"]);
+}
+
+#[sqlx::test]
 async fn suspend_and_reactivate_company(pool: PgPool) {
     let app = TestApp::new(pool).await;
     let company = app.create_company("Acme").await;

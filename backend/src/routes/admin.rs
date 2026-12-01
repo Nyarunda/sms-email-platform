@@ -146,10 +146,14 @@ pub struct ClientSummary {
     sms_credits: i64,
     email_credits: i64,
     created_at: Timestamp,
+    account_number: String,
+    whatsapp_credits: i64,
+    billing_mode: String,
 }
 
 const CLIENT_COLUMNS: &str =
-    "c.id, c.name, c.contact_email, c.sender_id, c.is_active, c.sms_credits, c.email_credits, c.created_at";
+    "c.id, c.name, c.contact_email, c.sender_id, c.is_active, c.sms_credits, c.email_credits, c.created_at,
+     c.account_number, c.whatsapp_credits, c.billing_mode";
 
 pub async fn list_clients(
     State(state): State<AppState>,
@@ -171,19 +175,90 @@ pub async fn list_clients(
     Ok(Json(clients))
 }
 
+/// Everything staff need on one company's page.
+#[derive(Serialize, sqlx::FromRow)]
+pub struct ClientDetail {
+    #[sqlx(flatten)]
+    #[serde(flatten)]
+    summary: ClientSummary,
+    /// Messages per second for fair queueing; null = the platform default.
+    send_rate_per_second: Option<i32>,
+    sms_credit_limit: i64,
+    email_credit_limit: i64,
+    payment_terms_days: i32,
+    /// Negotiated prices in cents per credit; null = the price list applies.
+    sms_price_cents: Option<i32>,
+    email_price_cents: Option<i32>,
+    /// Sends to more people than this wait for approval; null = never.
+    approval_threshold: Option<i32>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct UsageRow {
+    channel: String,
+    messages: i64,
+    failed: i64,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct TransactionRow {
+    id: i64,
+    channel: String,
+    kind: String,
+    amount: i64,
+    balance_after: i64,
+    reference: Option<String>,
+    amount_paid_cents: Option<i64>,
+    created_at: Timestamp,
+}
+
 pub async fn get_client(
     State(state): State<AppState>,
     staff: Staff<staff_perm::ViewClients>,
     Path(id): Path<Uuid>,
-) -> Result<Json<ClientSummary>, AppError> {
+) -> Result<Json<Value>, AppError> {
     staff.ensure_client_access(&state.db, id).await?;
-    let sql = format!("SELECT {CLIENT_COLUMNS} FROM clients c WHERE c.id = $1");
-    let client = sqlx::query_as::<_, ClientSummary>(&sql)
+    let sql = format!(
+        "SELECT {CLIENT_COLUMNS}, c.send_rate_per_second, c.sms_credit_limit, c.email_credit_limit,
+                c.payment_terms_days, c.sms_price_cents, c.email_price_cents, c.approval_threshold
+         FROM clients c WHERE c.id = $1"
+    );
+    let client = sqlx::query_as::<_, ClientDetail>(&sql)
         .bind(id)
         .fetch_optional(&state.db)
         .await?
         .ok_or_else(|| AppError::NotFound("client not found".into()))?;
-    Ok(Json(client))
+
+    // The last 30 days, by channel (uses the client/created_at index).
+    let usage: Vec<UsageRow> = sqlx::query_as(
+        "SELECT channel, COUNT(*) AS messages,
+                COUNT(*) FILTER (WHERE status = 'failed') AS failed
+         FROM messages WHERE client_id = $1 AND created_at > now() - interval '30 days'
+         GROUP BY channel ORDER BY channel",
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?;
+    let paid_cents: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount_paid_cents), 0)::bigint FROM credit_transactions
+         WHERE client_id = $1 AND kind = 'topup' AND created_at > now() - interval '30 days'",
+    )
+    .bind(id)
+    .fetch_one(&state.db)
+    .await?;
+    let transactions: Vec<TransactionRow> = sqlx::query_as(
+        "SELECT id, channel, kind, amount, balance_after, reference, amount_paid_cents, created_at
+         FROM credit_transactions WHERE client_id = $1 ORDER BY created_at DESC, id DESC LIMIT 25",
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut body = serde_json::to_value(client).map_err(|e| AppError::Internal(e.to_string()))?;
+    body["usage_30d"] = json!(usage);
+    body["paid_30d_cents"] = json!(paid_cents);
+    body["recent_transactions"] = json!(transactions);
+    Ok(Json(body))
 }
 
 // ---------------------------------------------------------------------------
