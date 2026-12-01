@@ -57,8 +57,11 @@ const preview = computed(() => template.value?.body.replace(/\{\{(\d+)\}\}/g, (_
 const recipients = computed(() => send.to.split(/[\n,;]+/).map((r) => r.trim()).filter(Boolean))
 const sendBusy = ref(false)
 const sendError = ref<string | null>(null)
+/** Credits short of what the last send needed. */
+const missing = ref(0)
 async function sendNow() {
   sendError.value = null
+  missing.value = 0
   if (!template.value) return void (sendError.value = 'Choose an approved template.')
   if (!recipients.value.length) return void (sendError.value = 'Add at least one WhatsApp number.')
   if (send.params.some((p) => !p.trim())) return void (sendError.value = 'Fill in every value.')
@@ -73,7 +76,11 @@ async function sendNow() {
     if (result.batch_id) await router.push({ name: 'batch', params: { id: result.batch_id } })
   } catch (err) {
     sendError.value = err instanceof Error ? err.message : String(err)
-    if (err instanceof ApiError && err.status === 402) sendError.value += ' Buy WhatsApp credits to continue.'
+    const b = err instanceof ApiError ? (err.body as { needed?: number; available?: number } | null) : null
+    if (err instanceof ApiError && err.status === 402 && typeof b?.needed === 'number') {
+      missing.value = Math.max(b.needed - (b.available ?? 0), 1)
+      sendError.value = `Not enough WhatsApp credits: this needs ${formatNumber(b.needed)} and you have ${formatNumber(b.available ?? 0)}.`
+    }
   } finally {
     sendBusy.value = false
   }
@@ -158,7 +165,14 @@ const columns: Column[] = [
                 </FormField>
               </div>
             </template>
-            <Alert v-if="sendError" variant="destructive">{{ sendError }}</Alert>
+            <Alert v-if="sendError" variant="destructive">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span>{{ sendError }}</span>
+                <Button v-if="missing && session.can('topups:create')" size="sm" variant="outline" @click="router.push({ name: 'buy', query: { channel: 'whatsapp', credits: String(missing) } })">
+                  Buy {{ formatNumber(missing) }} credits
+                </Button>
+              </div>
+            </Alert>
             <div><Button :loading="sendBusy" :disabled="!session.can('whatsapp:send')" @click="sendNow"><Send /> Send on WhatsApp</Button></div>
           </CardContent>
         </Card>
