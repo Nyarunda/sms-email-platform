@@ -7406,6 +7406,88 @@ async fn inbound_sms(
 }
 
 #[sqlx::test]
+async fn inbox_filters_pages_and_replies_from_the_number_texted(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 10).await;
+    let r = app
+        .as_owner(
+            "POST",
+            "/admin/inbound-numbers",
+            Some(json!({ "number": "+254711000001", "kind": "longcode", "client_id": company.id })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    for (from, id) in [("+254700000003", "ATin-a"), ("+254700000004", "ATin-b")] {
+        let r = inbound_sms(&app, DELIVERY_SECRET, "+254711000001", from, "hello", id).await;
+        assert_eq!(r.body["action"], "received", "{:?}", r.body);
+    }
+
+    // One person's messages, typed the local way.
+    let r = app
+        .public(
+            "GET",
+            "/v1/inbound?from=0700000003",
+            Some(&company.key),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let list = r.body.as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["channel"], "sms");
+    assert_eq!(list[0]["premium"], false);
+    let inbound_id = list[0]["id"].as_i64().unwrap();
+    // Older pages.
+    let all = app
+        .public("GET", "/v1/inbound?limit=1", Some(&company.key), None)
+        .await;
+    let newest = all.body[0]["id"].as_i64().unwrap();
+    let older = app
+        .public(
+            "GET",
+            &format!("/v1/inbound?before_id={newest}"),
+            Some(&company.key),
+            None,
+        )
+        .await;
+    assert_eq!(older.body.as_array().unwrap().len(), 1);
+
+    // Reply: from the number they texted, charged like any SMS.
+    let r = app
+        .public(
+            "POST",
+            &format!("/v1/inbound/{inbound_id}/reply"),
+            Some(&company.key),
+            Some(json!({ "message": "Thanks, we'll call you." })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    let (recipient, sender): (String, Option<String>) = sqlx::query_as(
+        "SELECT m.recipient, b.sender_id FROM messages m JOIN batches b ON b.id = m.batch_id
+         ORDER BY m.id DESC LIMIT 1",
+    )
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(recipient, "+254700000003");
+    assert_eq!(sender.as_deref(), Some("+254711000001"));
+    assert_eq!(app.balance(&company.id, Channel::Sms).await, 9);
+
+    // Someone else's message can't be answered.
+    let other = app.create_company("Other").await;
+    let r = app
+        .public(
+            "POST",
+            &format!("/v1/inbound/{inbound_id}/reply"),
+            Some(&other.key),
+            Some(json!({ "message": "hi" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
 async fn inbound_sms_is_routed_by_number_and_keyword(pool: PgPool) {
     let app = TestApp::new(pool).await;
     let company = app.create_company("Acme").await;
@@ -9312,7 +9394,8 @@ async fn smpp_clients_bind_submit_and_get_receipts(pool: PgPool) {
 /// Every company endpoint (all but sign-up, login, health and provider
 /// webhooks), generated from the route table. Keep it in step with
 /// src/routes/mod.rs: a new endpoint missing here is a review question.
-const COMPANY_ENDPOINTS: [(&str, &str); 108] = [
+const COMPANY_ENDPOINTS: [(&str, &str); 109] = [
+    ("POST", "/v1/inbound/1/reply"),
         ("POST", "/v1/auth/logout"),
         ("POST", "/v1/auth/change-password"),
         ("GET", "/v1/me"),

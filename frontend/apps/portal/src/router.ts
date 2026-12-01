@@ -28,6 +28,9 @@ const routes: RouteRecordRaw[] = [
       { path: 'messages/:id', name: 'batch', component: () => import('./pages/Batch.vue'), meta: { title: 'Message details', permission: 'batches:read' } },
       // Old address, kept so links already shared still work.
       { path: 'messages/batches/:id', redirect: (to) => ({ name: 'batch', params: { id: to.params.id } }) },
+      { path: 'whatsapp', name: 'whatsapp', component: () => import('./pages/WhatsApp.vue'), meta: { title: 'WhatsApp', permission: 'whatsapp:send' } },
+      { path: 'inbox', name: 'inbox', component: () => import('./pages/Inbox.vue'), meta: { title: 'Inbox', permission: 'batches:read' } },
+      { path: 'keywords', name: 'keywords', component: () => import('./pages/Keywords.vue'), meta: { title: 'Keywords', permission: 'contacts:manage' } },
       { path: 'contacts', name: 'contacts', component: () => import('./pages/Contacts.vue'), meta: { title: 'Contacts', permission: 'contacts:manage' } },
       { path: 'groups', name: 'groups', component: () => import('./pages/Groups.vue'), meta: { title: 'Groups', permission: 'contacts:manage' } },
       { path: 'templates', name: 'templates', component: () => import('./pages/Templates.vue'), meta: { title: 'Templates', permission: 'templates:manage' } },

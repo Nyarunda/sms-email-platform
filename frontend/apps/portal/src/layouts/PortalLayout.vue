@@ -5,9 +5,12 @@ import {
   CircleUser,
   CreditCard,
   FileText,
+  Inbox,
   KeyRound,
   LayoutDashboard,
   ListChecks,
+  MessageCircle,
+  MessageSquareText,
   Receipt,
   Send,
   Settings,
@@ -33,6 +36,14 @@ const all: { label?: string; items: PortalItem[] }[] = [
       { title: 'Send', to: '/send', icon: Send, permission: 'sms:send|email:send' },
       { title: 'Messages', to: '/messages', icon: ListChecks, permission: 'batches:read' },
       { title: 'Scheduled', to: '/scheduled', icon: CalendarClock, permission: 'batches:read' },
+      { title: 'WhatsApp', to: '/whatsapp', icon: MessageCircle, permission: 'whatsapp:send' },
+    ],
+  },
+  {
+    label: 'Two-way',
+    items: [
+      { title: 'Inbox', to: '/inbox', icon: Inbox, permission: 'batches:read' },
+      { title: 'Keywords', to: '/keywords', icon: MessageSquareText, permission: 'contacts:manage' },
     ],
   },
   {
