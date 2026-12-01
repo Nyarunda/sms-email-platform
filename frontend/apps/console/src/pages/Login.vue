@@ -18,7 +18,8 @@ async function submit() {
   busy.value = true
   try {
     await session.login(email.value.trim(), password.value, code.value.trim() || undefined)
-    await router.replace({ name: 'overview' })
+    const next = typeof route.query.next === 'string' && route.query.next.startsWith('/') && !route.query.next.startsWith('//') ? route.query.next : '/'
+    await router.replace(next)
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
