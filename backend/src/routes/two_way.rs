@@ -33,7 +33,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::ListParams;
 use crate::audit;
 use crate::auth::{Member, Staff};
 use crate::error::{is_unique_violation, AppError};
@@ -272,23 +271,125 @@ pub struct InboundView {
     keyword: Option<String>,
     action: String,
     received_at: Timestamp,
+    /// "sms" or "whatsapp" (WhatsApp ids start with "wamid.").
+    channel: String,
+    /// A premium-rate message: answer it from the Premium SMS page.
+    premium: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InboxParams {
+    limit: Option<i64>,
+    /// Older pages: messages before this id.
+    before_id: Option<i64>,
+    /// One person's messages (any phone format).
+    from: Option<String>,
 }
 
 pub(crate) async fn list_inbound(
     client: Member<perm::BatchesRead>,
     State(state): State<AppState>,
-    Query(params): Query<ListParams>,
+    Query(params): Query<InboxParams>,
 ) -> Result<Json<Vec<InboundView>>, AppError> {
+    let from = match params
+        .from
+        .as_deref()
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+    {
+        None => None,
+        Some(raw) => Some(normalize_phone(raw).ok_or_else(|| {
+            AppError::BadRequest("from must be a phone number, e.g. 0712345678".into())
+        })?),
+    };
     let rows = sqlx::query_as::<_, InboundView>(
-        "SELECT i.id, i.number, i.from_number, i.text, k.keyword, i.action, i.received_at
+        "SELECT i.id, i.number, i.from_number, i.text, k.keyword, i.action, i.received_at,
+                CASE WHEN i.provider_message_id LIKE 'wamid.%' THEN 'whatsapp' ELSE 'sms' END AS channel,
+                i.premium_service_id IS NOT NULL AS premium
          FROM inbound_messages i LEFT JOIN keywords k ON k.id = i.keyword_id
-         WHERE i.client_id = $1 ORDER BY i.received_at DESC LIMIT $2",
+         WHERE i.client_id = $1
+           AND ($3::bigint IS NULL OR i.id < $3)
+           AND ($4::text IS NULL OR i.from_number = $4)
+         ORDER BY i.id DESC LIMIT $2",
     )
     .bind(client.client_id)
-    .bind(params.limit())
+    .bind(params.limit.unwrap_or(50).clamp(1, 200))
+    .bind(params.before_id)
+    .bind(from)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyRequest {
+    message: String,
+}
+
+/// Longest reply: three SMS parts.
+const MAX_REPLY: usize = 459;
+
+/// Answers an SMS someone sent in, FROM the number they texted, so their
+/// phone keeps the conversation together. Charged like any SMS.
+pub async fn reply(
+    client: Member<perm::SmsSend>,
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(req): Json<ReplyRequest>,
+) -> Result<(StatusCode, Json<Value>), AppError> {
+    let row: Option<(String, String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT number, from_number, provider_message_id, premium_service_id IS NOT NULL
+         FROM inbound_messages WHERE id = $1 AND client_id = $2",
+    )
+    .bind(id)
+    .bind(client.client_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let (number, from_number, provider_id, premium) =
+        row.ok_or_else(|| AppError::NotFound("message not found".into()))?;
+    if provider_id.is_some_and(|p| p.starts_with("wamid.")) {
+        return Err(AppError::BadRequest(
+            "WhatsApp needs an approved template to message people: send one from the WhatsApp page"
+                .into(),
+        ));
+    }
+    if premium {
+        return Err(AppError::BadRequest(
+            "this came in on a premium service: answer it from the Premium SMS page".into(),
+        ));
+    }
+    let text = req.message.trim().to_string();
+    if text.is_empty() || text.chars().count() > MAX_REPLY || text.contains('\0') {
+        return Err(AppError::BadRequest(format!(
+            "message must be 1-{MAX_REPLY} characters"
+        )));
+    }
+    let batch = NewBatch {
+        channel: Channel::Sms,
+        sender_id: Some(number.clone()),
+        from_address: None,
+        urgent: true,
+        wa_template_id: None,
+        wa_params: None,
+        subject: None,
+        messages: vec![NewMessage::plain(from_number.clone(), sms_segments(&text))],
+        body: text,
+        body_html: None,
+        hold: None,
+        premium: None,
+    };
+    let result = sending::queue_batch(&state, client.client_id, None, batch).await?;
+    audit::record(
+        &state.db,
+        client.audit_actor(),
+        Some(client.client_id),
+        "inbound.reply",
+        json!({ "inbound_id": id, "to": from_number, "from": number }),
+    )
+    .await?;
+    Ok((StatusCode::ACCEPTED, Json(result)))
 }
 
 /// Numbers this company can use: its dedicated ones, and shared shortcodes

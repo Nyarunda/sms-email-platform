@@ -122,6 +122,7 @@ pub fn public_router(state: AppState) -> Router {
         .route("/v1/email-domains/{id}/check", post(email_domains::check))
         // ---- Two-way SMS, keywords, one-time codes ----
         .route("/v1/inbound", get(two_way::list_inbound))
+        .route("/v1/inbound/{id}/reply", post(two_way::reply))
         .route("/v1/inbound-numbers", get(two_way::list_numbers))
         .route(
             "/v1/keywords",

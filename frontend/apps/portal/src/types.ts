@@ -243,3 +243,51 @@ export interface Schedule {
   last_error: string | null
   created_at: string
 }
+
+/** An SMS or WhatsApp message someone sent in. */
+export interface InboundMessage {
+  id: number
+  /** The number they texted. */
+  number: string
+  from_number: string
+  text: string
+  keyword: string | null
+  /** received | subscribed | opted_out | unmatched */
+  action: string
+  received_at: string
+  channel: 'sms' | 'whatsapp'
+  premium: boolean
+}
+
+export interface InboundNumberOption {
+  number: string
+  /** shortcode | longcode */
+  kind: string
+  /** Yours alone (true), or shared with keywords (false). */
+  dedicated: boolean
+}
+
+export interface Keyword {
+  id: string
+  number: string
+  keyword: string
+  auto_reply: string | null
+  subscribe_group_id: string | null
+  is_active: boolean
+  messages: number
+  created_at: string
+}
+
+export interface WhatsappTemplate {
+  id: string
+  name: string
+  language: string
+  /** marketing | utility | authentication */
+  category: string
+  body: string
+  param_count: number
+  /** pending | approved | rejected | paused | disabled */
+  status: string
+  rejection_reason: string | null
+  created_at: string
+}
