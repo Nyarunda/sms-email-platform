@@ -6,7 +6,7 @@
 //! `ensure_client_access`, which limits account managers to their own companies.
 
 use crate::timestamp::Timestamp;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ use crate::error::{is_unique_violation, AppError};
 use crate::models::Channel;
 use crate::passwords::{generate_temporary_password, hash_password};
 use crate::permissions::{staff_perm, ClientRole};
-use crate::validation::normalize_email;
+use crate::validation::{normalize_email, normalize_phone};
 use crate::AppState;
 
 // ---------------------------------------------------------------------------
@@ -424,4 +424,68 @@ pub async fn create_client_user(
     )
     .await?;
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+// ---------------------------------------------------------------------------
+// GET /admin/messages?recipient= — support search across companies
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MessageSearch {
+    /// A phone number (any common format) or an email address.
+    recipient: String,
+    limit: Option<i64>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct FoundMessage {
+    id: i64,
+    batch_id: Option<Uuid>,
+    client_id: Uuid,
+    client_name: String,
+    channel: String,
+    recipient: String,
+    status: String,
+    delivery_status: Option<String>,
+    delivery_detail: Option<String>,
+    last_error: Option<String>,
+    credits: i64,
+    created_at: Timestamp,
+    sent_at: Option<Timestamp>,
+}
+
+/// "A customer says they never got our SMS": every message to that number or
+/// address, newest first, from every company the staff member can see.
+pub async fn search_messages(
+    State(state): State<AppState>,
+    staff: Staff<staff_perm::ViewClients>,
+    Query(q): Query<MessageSearch>,
+) -> Result<Json<Value>, AppError> {
+    let raw = q.recipient.trim();
+    let recipient = if raw.contains('@') {
+        normalize_email(raw)
+    } else {
+        normalize_phone(raw)
+    }
+    .ok_or_else(|| {
+        AppError::BadRequest("enter a phone number (e.g. 0712345678) or an email address".into())
+    })?;
+    let rows = sqlx::query_as::<_, FoundMessage>(
+        "SELECT m.id, m.batch_id, m.client_id, c.name AS client_name, m.channel, m.recipient,
+                m.status, m.delivery_status, m.delivery_detail, m.last_error, m.credits,
+                m.created_at, m.sent_at
+         FROM messages m JOIN clients c ON c.id = m.client_id
+         WHERE m.recipient = $1
+           AND ($2 OR EXISTS (SELECT 1 FROM account_manager_clients a
+                              WHERE a.client_id = m.client_id AND a.staff_id = $3))
+         ORDER BY m.created_at DESC LIMIT $4",
+    )
+    .bind(&recipient)
+    .bind(staff.role.sees_all_clients())
+    .bind(staff.id)
+    .bind(q.limit.unwrap_or(50).clamp(1, 200))
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(json!({ "recipient": recipient, "messages": rows })))
 }
