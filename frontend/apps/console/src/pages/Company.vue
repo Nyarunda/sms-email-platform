@@ -83,7 +83,7 @@ async function addCredits() {
         channel: topUp.channel,
         credits,
         amount_paid_cents: Math.round(kes * 100),
-        payment_reference: topUp.reference.trim(),
+        payment_reference: text(topUp.reference),
       }),
     (r) => `${formatNumber(credits)} credits added. New balance ${formatNumber(r.new_balance)}.`,
   )
@@ -111,8 +111,8 @@ watch(
 )
 async function saveSettings() {
   const body: Record<string, unknown> = {}
-  if (settings.senderId.trim()) body.sender_id = settings.senderId.trim()
-  if (settings.sendRate.trim()) body.send_rate_per_second = Number(settings.sendRate)
+  if (text(settings.senderId)) body.sender_id = text(settings.senderId)
+  if (text(settings.sendRate)) body.send_rate_per_second = Number(settings.sendRate)
   if (!Object.keys(body).length) return toast.error('Nothing to save.')
   if (await run(() => api.patch(`/admin/clients/${id.value}`, body), 'Saved')) reload()
 }
@@ -126,7 +126,7 @@ async function saveBilling() {
   if (await run(() => api.put(`/admin/clients/${id.value}/billing`, body), 'Billing saved')) reload()
 }
 async function savePrices() {
-  const cents = (v: string) => (v.trim() ? Number(v) : null)
+  const cents = (v: unknown) => (text(v) ? Number(v) : null)
   if (await run(() => api.put(`/admin/clients/${id.value}/prices`, { sms_price_cents: cents(prices.sms), email_price_cents: cents(prices.email) }), 'Prices saved')) reload()
 }
 
@@ -144,8 +144,8 @@ const roleOptions = [
 async function addUser() {
   const result = await run(() =>
     api.post<{ email: string; temporary_password: string }>(`/admin/clients/${id.value}/users`, {
-      name: newUser.name.trim(),
-      email: newUser.email.trim(),
+      name: text(newUser.name),
+      email: text(newUser.email),
       role: newUser.role,
     }),
   )
@@ -180,6 +180,8 @@ const txColumns: Column[] = [
   { key: 'amount_paid_cents', label: 'Paid', align: 'right' },
   { key: 'reference', label: 'Reference' },
 ]
+/** Number boxes hand back numbers, text boxes strings: compare as trimmed text. */
+const text = (v: unknown) => String(v ?? '').trim()
 const usageOf = (channel: string) => company.data.value?.usage_30d.find((u) => u.channel === channel)
 </script>
 
