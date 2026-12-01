@@ -11,6 +11,7 @@ import {
   ListChecks,
   MessageCircle,
   MessageSquareText,
+  PhoneCall,
   Receipt,
   Send,
   Settings,
@@ -44,6 +45,7 @@ const all: { label?: string; items: PortalItem[] }[] = [
     items: [
       { title: 'Inbox', to: '/inbox', icon: Inbox, permission: 'batches:read' },
       { title: 'Keywords', to: '/keywords', icon: MessageSquareText, permission: 'contacts:manage' },
+      { title: 'USSD and surveys', to: '/flows', icon: PhoneCall, permission: 'batches:read' },
     ],
   },
   {
