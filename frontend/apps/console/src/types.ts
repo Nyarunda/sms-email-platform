@@ -219,3 +219,94 @@ export interface AuditEntry {
   details: Record<string, unknown>
   created_at: string
 }
+
+export interface InboundNumber {
+  number: string
+  /** shortcode | longcode */
+  kind: string
+  /** null: shared by every company (keywords decide who gets replies). */
+  client_id: string | null
+}
+
+export interface UssdCode {
+  code: string
+  client_id: string | null
+  flow_id: string | null
+}
+
+export interface PremiumService {
+  id: string
+  client_id: string
+  name: string
+  number: string
+  keyword: string
+  /** on_demand | subscription */
+  kind: string
+  price_cents: number
+  /** The company's share in basis points (5000 = 50%). */
+  company_share_bp: number
+  is_active: boolean
+  active_subscribers: number
+  created_at: string
+}
+
+export interface PremiumRevenue {
+  from: string
+  to: string
+  gross_cents: number
+  company_share_cents: number
+  services: {
+    service_id: string
+    client_id: string
+    name: string
+    keyword: string
+    sent: number
+    delivered: number
+    gross_cents: number
+    company_share_cents: number
+  }[]
+}
+
+export interface Invoice {
+  id: string
+  number: string
+  client_id: string
+  period_start: string
+  period_end: string
+  sms_credits: number
+  sms_price_cents: number
+  email_credits: number
+  email_price_cents: number
+  amount_kes: number
+  /** issued | paid | void */
+  status: string
+  issued_at: string
+  due_at: string
+  paid_at: string | null
+  payment_reference: string | null
+  overdue: boolean
+}
+
+export interface Suppression {
+  channel: string
+  recipient: string
+  reason: string
+  detail: string | null
+  created_at: string
+}
+
+export interface FoundMessage {
+  id: number
+  batch_id: string | null
+  client_id: string
+  client_name: string
+  channel: string
+  recipient: string
+  status: string
+  delivery_status: string | null
+  delivery_detail: string | null
+  last_error: string | null
+  credits: number
+  created_at: string
+  sent_at: string | null
+}

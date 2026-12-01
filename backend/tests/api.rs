@@ -609,6 +609,7 @@ async fn admin_endpoints_require_a_staff_session(pool: PgPool) {
         ("DELETE", format!("/admin/staff/{id}/clients/{id}")),
         ("GET", "/admin/audit-log".to_string()),
         ("GET", "/admin/clients".to_string()),
+        ("GET", "/admin/messages?recipient=0712345678".to_string()),
         ("POST", "/admin/clients".to_string()),
         ("GET", format!("/admin/clients/{id}")),
         ("PATCH", format!("/admin/clients/{id}")),
@@ -1123,6 +1124,44 @@ async fn company_page_shows_balances_usage_and_transactions(pool: PgPool) {
         .map(|t| t["kind"].as_str().unwrap())
         .collect();
     assert_eq!(kinds, vec!["debit", "topup"]);
+}
+
+#[sqlx::test]
+async fn staff_can_find_messages_to_a_number(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+    app.top_up(&company.id, "sms", 10).await;
+    let sent = app.send_sms(&company.key, &["+254712345678"], "hi").await;
+    assert_eq!(sent.status, StatusCode::ACCEPTED, "{:?}", sent.body);
+
+    // Typed the local way, found the international way.
+    let r = app
+        .as_owner("GET", "/admin/messages?recipient=0712%20345%20678", None)
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["recipient"], "+254712345678");
+    let found = r.body["messages"].as_array().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["client_name"], "Acme");
+    assert_eq!(found[0]["channel"], "sms");
+
+    // Account managers only see their own companies.
+    let (_, manager) = app.create_staff("account_manager").await;
+    let r = app
+        .admin(
+            "GET",
+            "/admin/messages?recipient=%2B254712345678",
+            Some(&manager),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["messages"].as_array().unwrap().len(), 0);
+
+    let r = app
+        .as_owner("GET", "/admin/messages?recipient=hello", None)
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
 }
 
 #[sqlx::test]
@@ -9385,7 +9424,8 @@ const COMPANY_ENDPOINTS: [(&str, &str); 108] = [
 ];
 
 /// Every staff endpoint except login and health.
-const STAFF_ENDPOINTS: [(&str, &str); 52] = [
+const STAFF_ENDPOINTS: [(&str, &str); 53] = [
+    ("GET", "/admin/messages"),
         ("POST", "/admin/auth/logout"),
         ("POST", "/admin/auth/change-password"),
         ("GET", "/admin/me"),

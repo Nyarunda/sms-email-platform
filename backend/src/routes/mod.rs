@@ -410,6 +410,7 @@ pub fn admin_router(state: AppState) -> Router {
             "/admin/clients",
             post(admin::create_client).get(admin::list_clients),
         )
+        .route("/admin/messages", get(admin::search_messages))
         .route(
             "/admin/clients/{id}",
             get(admin::get_client).patch(admin::update_client),

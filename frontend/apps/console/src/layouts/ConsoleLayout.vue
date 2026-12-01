@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { AppShell, Badge, DropdownMenuItem, type NavGroup } from '@stemic/ui'
-import { BadgeDollarSign, Building2, ClipboardCheck, LayoutDashboard, ScrollText, Server, UserCog, Users } from 'lucide-vue-next'
+import { BadgeDollarSign, Building2, ClipboardCheck, Coins, FileText, Hash, LayoutDashboard, ScrollText, Search, Server, UserCog, Users } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useStaffSession } from '../stores/session'
@@ -15,6 +15,8 @@ const nav = computed<NavGroup[]>(() => [
     items: [
       { title: 'Companies', to: '/companies', icon: Building2 },
       { title: 'Reviews', to: '/reviews', icon: ClipboardCheck },
+      { title: 'Find messages', to: '/find', icon: Search },
+      { title: 'Invoices', to: '/invoices', icon: FileText },
     ],
   },
   {
@@ -22,8 +24,10 @@ const nav = computed<NavGroup[]>(() => [
     items: [
       { title: 'Pricing', to: '/pricing', icon: BadgeDollarSign },
       { title: 'Providers', to: '/providers', icon: Server },
+      { title: 'Numbers and codes', to: '/numbers', icon: Hash },
       ...(session.isSenior
         ? [
+            { title: 'Premium SMS', to: '/premium', icon: Coins },
             { title: 'Staff', to: '/staff', icon: Users },
             { title: 'Audit log', to: '/audit-log', icon: ScrollText },
           ]
