@@ -94,6 +94,14 @@ pub fn public_router(state: AppState) -> Router {
             "/v1/account/notifications",
             get(account::list_notifications),
         )
+        .route(
+            "/v1/account/notifications/unread",
+            get(account::unread_notifications),
+        )
+        .route(
+            "/v1/account/notifications/read",
+            post(account::mark_notifications_read),
+        )
         // ---- Sending ----
         // ---- Sender IDs and prices ----
         .route(

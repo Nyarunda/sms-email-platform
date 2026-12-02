@@ -98,7 +98,13 @@ const menuButton =
               aria-hidden="true"
               >{{ item.title.slice(0, 1) }}</span
             >
-            <span>{{ item.title }}</span>
+            <span class="truncate">{{ item.title }}</span>
+            <span
+              v-if="item.badge"
+              class="bg-primary text-primary-foreground ml-auto flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-xs font-medium tabular-nums group-data-[collapsible=icon]:hidden"
+              :aria-label="`${item.badge} new`"
+              >{{ item.badge > 99 ? '99+' : item.badge }}</span
+            >
           </RouterLink>
         </li>
       </ul>

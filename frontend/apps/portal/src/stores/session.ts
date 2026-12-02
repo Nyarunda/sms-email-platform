@@ -9,11 +9,23 @@ export const useSession = defineStore('session', () => {
   const me = ref<Me | null>(null)
   const mustChangePassword = ref(false)
   const loaded = ref(false)
+  /** Unread notifications, for the sidebar badge. */
+  const unread = ref(0)
 
   const signedIn = computed(() => me.value !== null)
   const can = (permission: string) => me.value?.permissions.includes(permission) ?? false
   const displayName = computed(() => me.value?.client_name ?? '')
   const role = computed(() => (me.value?.actor.type === 'user' ? me.value.actor.role : 'api key'))
+
+  /** Asks how many notifications are unread (quietly: a failure just keeps the old number). */
+  async function refreshUnread(): Promise<void> {
+    if (!me.value || !can('notifications:read')) return
+    try {
+      unread.value = (await api.get<{ unread: number }>('/v1/account/notifications/unread')).unread
+    } catch {
+      // The badge is a convenience; never interrupt the page for it.
+    }
+  }
 
   /** Loads the session from the stored token (if any). */
   async function load(): Promise<void> {
@@ -56,5 +68,5 @@ export const useSession = defineStore('session', () => {
     me.value = null
   }
 
-  return { me, loaded, signedIn, mustChangePassword, can, displayName, role, load, login, logout }
+  return { unread, refreshUnread, me, loaded, signedIn, mustChangePassword, can, displayName, role, load, login, logout }
 })
