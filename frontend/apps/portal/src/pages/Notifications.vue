@@ -72,8 +72,11 @@ const time = (iso: string) => new Date(iso).toLocaleTimeString('en-KE', { hour: 
 async function markRead(ids?: number[]) {
   const done = await run(() => api.post<{ marked: number }>('/v1/account/notifications/read', ids ? { ids } : {}), ids ? undefined : 'All marked as read')
   if (!done) return
+  // The lists are replaced, not changed in place, so the page redraws.
   const now = new Date().toISOString()
-  for (const n of rows.value) if (!ids || ids.includes(n.id)) n.read_at = n.read_at ?? now
+  const mark = (n: Notification) => (!ids || ids.includes(n.id) ? { ...n, read_at: n.read_at ?? now } : n)
+  list.data.value = list.data.value.map(mark)
+  older.value = older.value.map(mark)
   if (onlyUnread.value) show(true)
   void session.refreshUnread()
 }
