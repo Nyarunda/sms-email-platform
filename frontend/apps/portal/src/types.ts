@@ -379,6 +379,7 @@ export interface SimulatorScreen {
   end: boolean
   ussd: string
   session: { node: string; answers: Record<string, string>; steps: number }
+}
 
 export interface Notification {
   id: number
