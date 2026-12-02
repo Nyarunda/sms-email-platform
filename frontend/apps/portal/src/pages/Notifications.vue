@@ -30,7 +30,13 @@ async function loadMore() {
 }
 
 /** What each kind looks like and where "View" goes. */
-const KINDS: Record<string, { label: string; icon: Component; tone: string; action?: { label: string; to: string } }> = {
+interface Kind {
+  label: string
+  icon: Component
+  tone: string
+  action?: { label: string; to: string }
+}
+const KINDS: Record<string, Kind> = {
   low_balance_warning: { label: 'Credits running low', icon: Wallet, tone: 'text-warning', action: { label: 'Buy credits', to: '/billing/buy' } },
   low_balance_critical: { label: 'Credits almost gone', icon: AlertTriangle, tone: 'text-destructive', action: { label: 'Buy credits', to: '/billing/buy' } },
   payment: { label: 'Payment', icon: CreditCard, tone: 'text-success', action: { label: 'View statement', to: '/billing/statement' } },
@@ -40,7 +46,7 @@ const KINDS: Record<string, { label: string; icon: Component; tone: string; acti
   schedule_problem: { label: 'Scheduled message problem', icon: CalendarX, tone: 'text-destructive', action: { label: 'View scheduled', to: '/scheduled' } },
   security: { label: 'Security', icon: ShieldAlert, tone: 'text-warning', action: { label: 'Review API keys', to: '/developers/api-keys' } },
 }
-const kindOf = (k: string) => KINDS[k] ?? { label: 'Notice', icon: Bell, tone: 'text-foreground' }
+const kindOf = (k: string): Kind => KINDS[k] ?? { label: 'Notice', icon: Bell, tone: 'text-foreground' }
 
 /** Today / Yesterday / the date, for grouping. */
 function dayLabel(iso: string) {
