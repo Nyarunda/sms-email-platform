@@ -617,6 +617,21 @@ async fn settle_success(
         actor,
     )
     .await?;
+    sqlx::query("INSERT INTO notifications (client_id, kind, message) VALUES ($1, 'payment', $2)")
+        .bind(client_id)
+        .bind(format!(
+            "Payment received: KES {amount_kes} by M-Pesa{}. {credits} {} credits were added.",
+            receipt
+                .map(|r| format!(" (receipt {r})"))
+                .unwrap_or_default(),
+            match channel {
+                Channel::Sms => "SMS",
+                Channel::Email => "email",
+                Channel::Whatsapp => "WhatsApp",
+            },
+        ))
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     tracing::info!(
         "M-Pesa payment {payment_id} settled: {credits} {} credits",

@@ -291,3 +291,12 @@ export interface WhatsappTemplate {
   rejection_reason: string | null
   created_at: string
 }
+
+export interface Notification {
+  id: number
+  /** low_balance_warning | low_balance_critical | payment | invoice | sender_id | approval_needed | schedule_problem | security */
+  kind: string
+  message: string
+  created_at: string
+  read_at: string | null
+}

@@ -175,13 +175,25 @@ const channels = [
       </CardContent>
     </Card>
 
-    <Alert class="h-fit">
-      <Smartphone />
-      <div class="col-start-2 grid gap-1">
-        <span class="font-medium">Credits arrive automatically</span>
-        <span class="text-muted-foreground">As soon as M-Pesa or the card network confirms the payment. If something looks stuck, it shows below and our team checks it.</span>
+    <div class="grid h-fit gap-4">
+      <Alert>
+        <Smartphone />
+        <div class="col-start-2 grid gap-1">
+          <span class="font-medium">Credits arrive automatically</span>
+          <span class="text-muted-foreground">As soon as M-Pesa or the card network confirms the payment. If something looks stuck, it shows below and our team checks it.</span>
+        </div>
+      </Alert>
+      <div class="bg-card rounded-xl border p-4 text-sm">
+        <p class="mb-2 font-medium">How credits work</p>
+        <ul class="text-muted-foreground grid list-disc gap-1.5 pl-4">
+          <li>One SMS credit sends one SMS part (up to 160 characters) to one person. Longer messages use more parts.</li>
+          <li>One email credit sends one email to one person.</li>
+          <li>Credits are taken when a message is accepted for sending. Messages that fail to send are refunded.</li>
+          <li>People who opted out, and duplicate numbers, are skipped and not charged.</li>
+          <li>Credits never expire.</li>
+        </ul>
       </div>
-    </Alert>
+    </div>
   </div>
 
   <h2 class="mt-8 mb-3 text-lg font-semibold">M-Pesa payments</h2>

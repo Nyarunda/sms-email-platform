@@ -269,6 +269,12 @@ impl TestApp {
             .await;
         assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
         let key = r.body["api_key"].as_str().unwrap().to_string();
+        // Creating that key left a security notice; tests start with none.
+        sqlx::query("DELETE FROM notifications WHERE client_id = $1 AND kind = 'security'")
+            .bind(Uuid::parse_str(&id).unwrap())
+            .execute(&self.state.db)
+            .await
+            .unwrap();
         Company { id, owner, key }
     }
 
@@ -2314,6 +2320,108 @@ async fn crashed_worker_messages_are_picked_up_again(pool: PgPool) {
 // 13. Low-balance alerts
 // ===========================================================================
 
+async fn unread_count(app: &TestApp, key: &str) -> i64 {
+    app.public("GET", "/v1/account/notifications/unread", Some(key), None)
+        .await
+        .body["unread"]
+        .as_i64()
+        .unwrap()
+}
+
+#[sqlx::test]
+async fn notifications_can_be_read_and_new_keys_are_announced(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let company = app.create_company("Acme").await;
+
+    // A new API key is announced to the whole team.
+    let r = app
+        .public(
+            "POST",
+            "/v1/api-keys",
+            Some(&company.owner),
+            Some(json!({ "name": "website", "scopes": ["sms:send"] })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    for kind in ["invoice", "payment"] {
+        sqlx::query("INSERT INTO notifications (client_id, kind, message) VALUES ($1, $2, 'x')")
+            .bind(Uuid::parse_str(&company.id).unwrap())
+            .bind(kind)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+    }
+    assert_eq!(unread_count(&app, &company.key).await, 3);
+    let list = app
+        .public("GET", "/v1/account/notifications", Some(&company.key), None)
+        .await;
+    let security = list
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["kind"] == "security")
+        .expect("security notice");
+    assert!(security["message"].as_str().unwrap().contains("website"));
+    assert!(security["read_at"].is_null());
+
+    // Mark one read, then the rest.
+    let one = security["id"].as_i64().unwrap();
+    let r = app
+        .public(
+            "POST",
+            "/v1/account/notifications/read",
+            Some(&company.key),
+            Some(json!({ "ids": [one] })),
+        )
+        .await;
+    assert_eq!(r.body["marked"], 1, "{:?}", r.body);
+    assert_eq!(unread_count(&app, &company.key).await, 2);
+    let unread = app
+        .public(
+            "GET",
+            "/v1/account/notifications?unread=true",
+            Some(&company.key),
+            None,
+        )
+        .await;
+    assert_eq!(unread.body.as_array().unwrap().len(), 2);
+    let r = app
+        .public(
+            "POST",
+            "/v1/account/notifications/read",
+            Some(&company.key),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(r.body["marked"], 2);
+    assert_eq!(unread_count(&app, &company.key).await, 0);
+
+    // Another company's notices are untouched.
+    let other = app.create_company("Other").await;
+    sqlx::query("INSERT INTO notifications (client_id, kind, message) VALUES ($1, 'invoice', 'y')")
+        .bind(Uuid::parse_str(&other.id).unwrap())
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    app.public(
+        "POST",
+        "/v1/account/notifications/read",
+        Some(&company.key),
+        Some(json!({})),
+    )
+    .await;
+    let r = app
+        .public(
+            "GET",
+            "/v1/account/notifications/unread",
+            Some(&other.key),
+            None,
+        )
+        .await;
+    assert_eq!(r.body["unread"], 1);
+}
+
 #[sqlx::test]
 async fn low_balance_alerts_fire_once_per_level(pool: PgPool) {
     let app = TestApp::new(pool).await;
@@ -4087,6 +4195,46 @@ async fn stats_summary_daily_and_platform_overview(pool: PgPool) {
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(r.body["time_zone"], "Africa/Nairobi");
     assert_eq!(r.body["series"][0]["sent"], 2);
+
+    // Days are calendar days in Nairobi: a message from one minute before
+    // midnight yesterday isn't "today" (days=1), but is in days=2.
+    sqlx::query(
+        "UPDATE messages SET created_at =
+            ((now() AT TIME ZONE 'Africa/Nairobi')::date::timestamp AT TIME ZONE 'Africa/Nairobi')
+            - interval '1 minute'
+         WHERE recipient = '+447700900002'",
+    )
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let today = app
+        .public("GET", "/v1/stats/summary?days=1", Some(&company.key), None)
+        .await;
+    assert_eq!(
+        today.body["channels"]["sms"]["messages"], 1,
+        "{:?}",
+        today.body
+    );
+    let two = app
+        .public("GET", "/v1/stats/daily?days=2", Some(&company.key), None)
+        .await;
+    assert_eq!(
+        two.body["series"].as_array().unwrap().len(),
+        2,
+        "{:?}",
+        two.body
+    );
+    assert_eq!(
+        app.public(
+            "GET",
+            "/v1/stats/summary?tz=Mars/Base",
+            Some(&company.owner),
+            None
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
     for bad in [
         "/v1/stats/daily?tz=Mars/Base",
         "/v1/stats/summary?days=0",
@@ -9394,7 +9542,9 @@ async fn smpp_clients_bind_submit_and_get_receipts(pool: PgPool) {
 /// Every company endpoint (all but sign-up, login, health and provider
 /// webhooks), generated from the route table. Keep it in step with
 /// src/routes/mod.rs: a new endpoint missing here is a review question.
-const COMPANY_ENDPOINTS: [(&str, &str); 109] = [
+const COMPANY_ENDPOINTS: [(&str, &str); 111] = [
+    ("GET", "/v1/account/notifications/unread"),
+    ("POST", "/v1/account/notifications/read"),
     ("POST", "/v1/inbound/1/reply"),
         ("POST", "/v1/auth/logout"),
         ("POST", "/v1/auth/change-password"),

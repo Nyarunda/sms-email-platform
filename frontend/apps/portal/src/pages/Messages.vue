@@ -13,12 +13,20 @@ import {
 } from '@stemic/ui'
 import { Download, Search } from 'lucide-vue-next'
 import { reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { api } from '../api'
 import { run, useResource } from '../composables/useResource'
 import type { Message, MessagePage } from '../types'
 import { statusVariant } from '../status'
 
-const filters = reactive({ channel: '', status: '', recipient: '', days: '30' })
+// The dashboard's "needs a look" opens this filtered (?status=failed).
+const route = useRoute()
+const filters = reactive({
+  channel: typeof route.query.channel === 'string' ? route.query.channel : '',
+  status: typeof route.query.status === 'string' ? route.query.status : '',
+  recipient: typeof route.query.recipient === 'string' ? route.query.recipient : '',
+  days: '30',
+})
 const before = ref<number | null>(null)
 const pages = ref<number[]>([])
 
@@ -138,8 +146,14 @@ const columns: Column[] = [
   </DataTable>
   <p v-if="list.error.value" class="text-destructive mt-2 text-sm">{{ list.error.value }}</p>
 
-  <div class="mt-4 flex justify-end gap-2">
+  <div class="mt-4 flex flex-wrap items-start justify-between gap-4">
+    <p class="text-muted-foreground max-w-2xl text-xs">
+      <strong>Sent</strong>: accepted by the network or mail server, and charged. <strong>Delivered</strong>: the network confirmed it reached the phone, or the
+      receiving mail server took it; it doesn't mean it was read. <strong>Failed</strong>: couldn't be sent, and refunded.
+    </p>
+    <div class="flex gap-2">
     <Button variant="outline" size="sm" :disabled="!pages.length || list.loading.value" @click="previous">Newer</Button>
     <Button variant="outline" size="sm" :disabled="list.data.value.next_before_id === null || list.loading.value" @click="next">Older</Button>
+    </div>
   </div>
 </template>

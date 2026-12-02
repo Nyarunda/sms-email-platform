@@ -11,6 +11,8 @@ export interface NavItem {
   icon?: Component
   /** Extra route names that should highlight this item. */
   match?: string[]
+  /** A count shown on the right, e.g. unread notifications (0 hides it). */
+  badge?: number
 }
 
 export interface NavGroup {
