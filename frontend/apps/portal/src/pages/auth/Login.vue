@@ -16,7 +16,7 @@ const busy = ref(false)
 /** Only follow "next" to a page inside this app. */
 function nextPage(): string {
   const next = route.query.next
-  return typeof next === 'string' && next.startsWith('/') && !next.startsWith('//') ? next : '/'
+  return typeof next === 'string' && next.startsWith('/') && !next.startsWith('//') ? next : '/dashboard'
 }
 
 async function submit() {

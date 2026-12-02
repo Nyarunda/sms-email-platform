@@ -5,6 +5,6 @@ import { SearchX } from 'lucide-vue-next'
 
 <template>
   <EmptyState :icon="SearchX" title="Page not found" description="The page you're looking for doesn't exist or has moved.">
-    <Button @click="$router.push('/')">Go to the dashboard</Button>
+    <Button @click="$router.push({ name: 'dashboard' })">Go to the dashboard</Button>
   </EmptyState>
 </template>
