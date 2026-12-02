@@ -292,6 +292,95 @@ export interface WhatsappTemplate {
   created_at: string
 }
 
+// ---- USSD menus and SMS surveys ----
+
+export type InputKind = 'text' | 'number' | 'phone' | 'rating'
+
+export type Condition =
+  | { op: 'eq' | 'contains'; value: string }
+  | { op: 'in'; values: string[] }
+  | { op: 'lt' | 'gt'; value: number }
+  | { op: 'between'; min: number; max: number }
+
+export interface Branch {
+  when: Condition
+  /** Test this earlier answer instead of the one just given. */
+  var?: string
+  next: string
+}
+
+export interface MenuOption {
+  label: string
+  next: string
+  value?: string
+}
+
+export type FlowNode =
+  | { type: 'menu'; text: string; options: MenuOption[]; save_as?: string }
+  | { type: 'input'; text: string; save_as: string; kind?: InputKind; next: string; branches?: Branch[] }
+  | { type: 'end'; text: string }
+
+export interface FlowDefinition {
+  start: string
+  nodes: Record<string, FlowNode>
+}
+
+export interface FlowSummary {
+  id: string
+  name: string
+  /** ussd | survey */
+  kind: string
+  /** draft | live | closed */
+  status: string
+  sessions: number
+  completed: number
+  updated_at: string
+}
+
+export interface Flow {
+  id: string
+  name: string
+  kind: string
+  status: string
+  definition: FlowDefinition
+  created_at: string
+  updated_at: string
+}
+
+export interface FlowSession {
+  id: number
+  /** ussd | sms */
+  channel: string
+  phone: string
+  /** active | completed | abandoned */
+  status: string
+  answers: Record<string, string>
+  steps: number
+  started_at: string
+  completed_at: string | null
+}
+
+export interface FlowResults {
+  sessions: number
+  active: number
+  completed: number
+  abandoned: number
+  answers: Record<string, { distinct_values: number; top: { value: string; count: number }[] }>
+}
+
+export interface UssdCodeView {
+  code: string
+  flow_id: string | null
+  flow_name: string | null
+}
+
+export interface SimulatorScreen {
+  text: string
+  end: boolean
+  ussd: string
+  session: { node: string; answers: Record<string, string>; steps: number }
+}
+
 export interface Notification {
   id: number
   /** low_balance_warning | low_balance_critical | payment | invoice | sender_id | approval_needed | schedule_problem | security */
