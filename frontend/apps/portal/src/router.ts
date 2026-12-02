@@ -21,7 +21,9 @@ const routes: RouteRecordRaw[] = [
     path: '/',
     component: () => import('./layouts/PortalLayout.vue'),
     children: [
-      { path: '', name: 'dashboard', component: () => import('./pages/Dashboard.vue'), meta: { title: 'Dashboard' } },
+      // The dashboard lives at /dashboard; the bare address goes there.
+      { path: '', redirect: { name: 'dashboard' } },
+      { path: 'dashboard', name: 'dashboard', component: () => import('./pages/Dashboard.vue'), meta: { title: 'Dashboard' } },
       { path: 'send', name: 'send', component: () => import('./pages/Send.vue'), meta: { title: 'Send', permission: 'sms:send|email:send' } },
       { path: 'messages', name: 'messages', component: () => import('./pages/Messages.vue'), meta: { title: 'Messages', permission: 'batches:read' } },
       { path: 'scheduled', name: 'schedules', component: () => import('./pages/Schedules.vue'), meta: { title: 'Scheduled', permission: 'batches:read' } },
@@ -64,7 +66,7 @@ router.beforeEach(async (to) => {
     // Signed-in people don't need the sign-in page.
     return session.signedIn && to.name === 'login' ? { name: 'dashboard' } : true
   }
-  if (!session.signedIn) return { name: 'login', query: to.fullPath !== '/' ? { next: to.fullPath } : {} }
+  if (!session.signedIn) return { name: 'login', query: to.fullPath !== '/' && to.name !== 'dashboard' ? { next: to.fullPath } : {} }
   if (session.mustChangePassword && to.name !== 'change-password') return { name: 'change-password' }
   if (!allowed(to.meta.permission, session.can)) return { name: 'dashboard' }
   return true

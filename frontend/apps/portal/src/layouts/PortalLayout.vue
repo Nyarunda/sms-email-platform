@@ -38,7 +38,7 @@ onBeforeUnmount(() => clearInterval(unreadTimer))
 
 type PortalItem = NavItem & { permission?: string }
 const all: { label?: string; items: PortalItem[] }[] = [
-  { items: [{ title: 'Dashboard', to: '/', icon: LayoutDashboard }] },
+  { items: [{ title: 'Dashboard', to: '/dashboard', icon: LayoutDashboard }] },
   {
     label: 'Messaging',
     items: [

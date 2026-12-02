@@ -39,24 +39,33 @@ impl StatsParams {
         Ok(days)
     }
 
-    /// The time zone whose calendar days count. Only real zone names get
-    /// through (and they're always bound, never formatted into SQL).
+    /// The time zone whose calendar days count. Checked by asking Postgres
+    /// to use it: instant, unlike searching pg_timezone_names (which reads
+    /// every zone file, ~2 s). The name is always bound, never formatted in.
     async fn time_zone(&self, state: &AppState) -> Result<String, AppError> {
-        let tz = self
-            .tz
-            .clone()
-            .unwrap_or_else(|| "Africa/Nairobi".to_string());
-        let known: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = $1)")
-                .bind(&tz)
-                .fetch_one(&state.db)
-                .await?;
-        if !known {
-            return Err(AppError::BadRequest(format!(
-                "unknown time zone \"{tz}\"; use a name like Africa/Nairobi"
-            )));
+        const DEFAULT: &str = "Africa/Nairobi";
+        let tz = self.tz.clone().unwrap_or_else(|| DEFAULT.to_string());
+        if tz == DEFAULT {
+            return Ok(tz);
         }
-        Ok(tz)
+        if tz.len() > 64 {
+            return Err(AppError::BadRequest("time zone name is too long".into()));
+        }
+        let checked: Result<(), sqlx::Error> = sqlx::query("SELECT now() AT TIME ZONE $1")
+            .bind(&tz)
+            .execute(&state.db)
+            .await
+            .map(|_| ());
+        match checked {
+            Ok(()) => Ok(tz),
+            // 22023 invalid_parameter_value: "time zone ... not recognized".
+            Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("22023") => {
+                Err(AppError::BadRequest(format!(
+                    "unknown time zone \"{tz}\"; use a name like Africa/Nairobi"
+                )))
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 }
 
