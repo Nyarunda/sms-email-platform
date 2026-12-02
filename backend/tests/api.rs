@@ -4195,6 +4195,46 @@ async fn stats_summary_daily_and_platform_overview(pool: PgPool) {
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(r.body["time_zone"], "Africa/Nairobi");
     assert_eq!(r.body["series"][0]["sent"], 2);
+
+    // Days are calendar days in Nairobi: a message from one minute before
+    // midnight yesterday isn't "today" (days=1), but is in days=2.
+    sqlx::query(
+        "UPDATE messages SET created_at =
+            ((now() AT TIME ZONE 'Africa/Nairobi')::date::timestamp AT TIME ZONE 'Africa/Nairobi')
+            - interval '1 minute'
+         WHERE recipient = '+447700900002'",
+    )
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let today = app
+        .public("GET", "/v1/stats/summary?days=1", Some(&company.key), None)
+        .await;
+    assert_eq!(
+        today.body["channels"]["sms"]["messages"], 1,
+        "{:?}",
+        today.body
+    );
+    let two = app
+        .public("GET", "/v1/stats/daily?days=2", Some(&company.key), None)
+        .await;
+    assert_eq!(
+        two.body["series"].as_array().unwrap().len(),
+        2,
+        "{:?}",
+        two.body
+    );
+    assert_eq!(
+        app.public(
+            "GET",
+            "/v1/stats/summary?tz=Mars/Base",
+            Some(&company.owner),
+            None
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
     for bad in [
         "/v1/stats/daily?tz=Mars/Base",
         "/v1/stats/summary?days=0",
