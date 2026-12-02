@@ -38,7 +38,34 @@ impl StatsParams {
         }
         Ok(days)
     }
+
+    /// The time zone whose calendar days count. Only real zone names get
+    /// through (and they're always bound, never formatted into SQL).
+    async fn time_zone(&self, state: &AppState) -> Result<String, AppError> {
+        let tz = self
+            .tz
+            .clone()
+            .unwrap_or_else(|| "Africa/Nairobi".to_string());
+        let known: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = $1)")
+                .bind(&tz)
+                .fetch_one(&state.db)
+                .await?;
+        if !known {
+            return Err(AppError::BadRequest(format!(
+                "unknown time zone \"{tz}\"; use a name like Africa/Nairobi"
+            )));
+        }
+        Ok(tz)
+    }
 }
+
+/// `days` means CALENDAR days in the time zone, today included: 1 = since
+/// midnight, 30 = today and the 29 days before. So "this month" is
+/// days = today's date, and a chart's first day is always complete.
+/// Bind $2 = days, $3 = time zone.
+const PERIOD_START: &str =
+    "((((now() AT TIME ZONE $3)::date - ($2 - 1))::timestamp) AT TIME ZONE $3)";
 
 /// Percentage with one decimal, or null when there's nothing to divide by.
 fn rate(part: i64, whole: i64) -> Value {
@@ -59,28 +86,31 @@ pub async fn summary(
     Query(params): Query<StatsParams>,
 ) -> Result<Json<Value>, AppError> {
     let days = params.days()?;
+    let tz = params.time_zone(&state).await?;
 
     // One pass over the company's messages in the period.
-    let rows: Vec<(String, String, Option<String>, i64, i64)> = sqlx::query_as(
+    let rows: Vec<(String, String, Option<String>, i64, i64)> = sqlx::query_as(&format!(
         "SELECT channel, status, delivery_status, COUNT(*), COALESCE(SUM(credits), 0)::bigint
          FROM messages
-         WHERE client_id = $1 AND created_at >= now() - make_interval(days => $2)
-         GROUP BY channel, status, delivery_status",
-    )
+         WHERE client_id = $1 AND created_at >= {PERIOD_START}
+         GROUP BY channel, status, delivery_status"
+    ))
     .bind(client.client_id)
     .bind(days)
+    .bind(&tz)
     .fetch_all(&state.db)
     .await?;
 
     // Money in and out, from the ledger.
-    let ledger: Vec<(String, String, i64, i64)> = sqlx::query_as(
+    let ledger: Vec<(String, String, i64, i64)> = sqlx::query_as(&format!(
         "SELECT channel, kind, COALESCE(SUM(amount), 0)::bigint, COALESCE(SUM(amount_paid_cents), 0)::bigint
          FROM credit_transactions
-         WHERE client_id = $1 AND created_at >= now() - make_interval(days => $2)
-         GROUP BY channel, kind",
-    )
+         WHERE client_id = $1 AND created_at >= {PERIOD_START}
+         GROUP BY channel, kind"
+    ))
     .bind(client.client_id)
     .bind(days)
+    .bind(&tz)
     .fetch_all(&state.db)
     .await?;
 
@@ -148,7 +178,9 @@ pub async fn summary(
         );
     }
 
-    Ok(Json(json!({ "days": days, "channels": channels })))
+    Ok(Json(
+        json!({ "days": days, "time_zone": tz, "channels": channels }),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -161,23 +193,9 @@ pub async fn daily(
     Query(params): Query<StatsParams>,
 ) -> Result<Json<Value>, AppError> {
     let days = params.days()?;
-    let tz = params
-        .tz
-        .clone()
-        .unwrap_or_else(|| "Africa/Nairobi".to_string());
-    // Only real time zone names reach the query (bound, never formatted in).
-    let known: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = $1)")
-            .bind(&tz)
-            .fetch_one(&state.db)
-            .await?;
-    if !known {
-        return Err(AppError::BadRequest(format!(
-            "unknown time zone \"{tz}\"; use a name like Africa/Nairobi"
-        )));
-    }
+    let tz = params.time_zone(&state).await?;
 
-    let rows: Vec<(String, i64, i64, i64, i64, i64, i64)> = sqlx::query_as(
+    let rows: Vec<(String, i64, i64, i64, i64, i64, i64)> = sqlx::query_as(&format!(
         "SELECT to_char((created_at AT TIME ZONE $3)::date, 'YYYY-MM-DD') AS day,
                 COUNT(*),
                 COUNT(*) FILTER (WHERE status = 'sent'),
@@ -186,10 +204,10 @@ pub async fn daily(
                 COUNT(*) FILTER (WHERE delivery_status IN ('undelivered', 'bounced')),
                 COALESCE(SUM(credits) FILTER (WHERE status NOT IN ('failed', 'cancelled')), 0)::bigint
          FROM messages
-         WHERE client_id = $1 AND created_at >= now() - make_interval(days => $2)
+         WHERE client_id = $1 AND created_at >= {PERIOD_START}
            AND ($4::text IS NULL OR channel = $4)
-         GROUP BY day ORDER BY day",
-    )
+         GROUP BY day ORDER BY day"
+    ))
     .bind(client.client_id)
     .bind(days)
     .bind(&tz)

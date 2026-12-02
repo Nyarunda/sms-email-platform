@@ -4,6 +4,7 @@ use crate::timestamp::Timestamp;
 use axum::extract::{Query, State};
 use axum::Json;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::ListParams;
@@ -158,20 +159,77 @@ pub struct NotificationView {
     kind: String,
     message: String,
     created_at: Timestamp,
+    /// When someone in the company marked it read; null = unread.
+    read_at: Option<Timestamp>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationParams {
+    limit: Option<i64>,
+    /// Only unread ones.
+    unread: Option<bool>,
+    before_id: Option<i64>,
 }
 
 pub async fn list_notifications(
     client: Member<perm::NotificationsRead>,
     State(state): State<AppState>,
-    Query(params): Query<ListParams>,
+    Query(params): Query<NotificationParams>,
 ) -> Result<Json<Vec<NotificationView>>, AppError> {
     let rows = sqlx::query_as::<_, NotificationView>(
-        "SELECT id, kind, message, created_at FROM notifications
-         WHERE client_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2",
+        "SELECT id, kind, message, created_at, read_at FROM notifications
+         WHERE client_id = $1
+           AND (NOT $3 OR read_at IS NULL)
+           AND ($4::bigint IS NULL OR id < $4)
+         ORDER BY id DESC LIMIT $2",
     )
     .bind(client.client_id)
-    .bind(params.limit())
+    .bind(params.limit.unwrap_or(50).clamp(1, 200))
+    .bind(params.unread.unwrap_or(false))
+    .bind(params.before_id)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(rows))
+}
+
+/// For the sidebar badge: a cheap count on every page.
+pub async fn unread_notifications(
+    client: Member<perm::NotificationsRead>,
+    State(state): State<AppState>,
+) -> Result<Json<Value>, AppError> {
+    let unread: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM notifications WHERE client_id = $1 AND read_at IS NULL",
+    )
+    .bind(client.client_id)
+    .fetch_one(&state.db)
+    .await?;
+    Ok(Json(json!({ "unread": unread })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarkRead {
+    /// These ones; leave out to mark every notification read.
+    ids: Option<Vec<i64>>,
+}
+
+pub async fn mark_notifications_read(
+    client: Member<perm::NotificationsRead>,
+    State(state): State<AppState>,
+    Json(req): Json<MarkRead>,
+) -> Result<Json<Value>, AppError> {
+    if req.ids.as_ref().is_some_and(|ids| ids.len() > 500) {
+        return Err(AppError::BadRequest("mark at most 500 at a time".into()));
+    }
+    let marked = sqlx::query(
+        "UPDATE notifications SET read_at = now()
+         WHERE client_id = $1 AND read_at IS NULL AND ($2::bigint[] IS NULL OR id = ANY($2))",
+    )
+    .bind(client.client_id)
+    .bind(req.ids.as_deref())
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+    Ok(Json(json!({ "marked": marked })))
 }

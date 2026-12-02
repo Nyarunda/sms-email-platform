@@ -379,4 +379,12 @@ export interface SimulatorScreen {
   end: boolean
   ussd: string
   session: { node: string; answers: Record<string, string>; steps: number }
+
+export interface Notification {
+  id: number
+  /** low_balance_warning | low_balance_critical | payment | invoice | sender_id | approval_needed | schedule_problem | security */
+  kind: string
+  message: string
+  created_at: string
+  read_at: string | null
 }

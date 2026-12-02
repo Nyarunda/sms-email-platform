@@ -107,6 +107,16 @@ pub async fn create_key(
         json!({ "key_id": id, "name": name, "scopes": scopes }),
     )
     .await?;
+    // A security notice everyone in the company can see.
+    sqlx::query(
+        "INSERT INTO notifications (client_id, kind, message) VALUES ($1, 'security', $2)",
+    )
+    .bind(member.client_id)
+    .bind(format!(
+        "API key \"{name}\" ({prefix}…) was created. If nobody on your team did this, revoke it on the API keys page."
+    ))
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
 
     Ok((
